@@ -159,13 +159,21 @@ internal class TcpRouteService(ITcpRouteRepository repository, ICaddyService cad
             : await caddyService.DeleteTcpServer(name);
     }
 
+    // MySQL no termina TLS en Caddy: el módulo caddy-l4-mysql enruta por SNI y deja el TLS de extremo a extremo,
+    // así que no hay certificado que emitir aunque el registro llegue con TerminateTls.
+    private static bool IsMySql(TcpRouteEntity e) =>
+        string.Equals(e.Protocol, "mysql", StringComparison.OrdinalIgnoreCase);
+
     private static IEnumerable<string> TlsHosts(IEnumerable<TcpRouteEntity> entities) =>
-        entities.Where(e => e.TerminateTls).Select(e => e.Host);
+        entities.Where(e => e.TerminateTls && !IsMySql(e)).Select(e => e.Host);
 
     private static string ServerName(int listenPort) => $"tcp-{listenPort}";
 
     private static List<CaddyTcpHandle> BuildHandlers(TcpRouteEntity e)
     {
+        if (IsMySql(e))
+            return [new CaddyTcpHandle { Handler = "mysql_proxy", Dial = $"{e.Target}:{e.Port}" }];
+
         var handlers = new List<CaddyTcpHandle>();
 
         // Terminación TLS: Caddy hace el handshake y el destino recibe tráfico en claro.
@@ -201,6 +209,11 @@ internal class TcpRouteService(ITcpRouteRepository repository, ICaddyService cad
                 Handle = BuildHandlers(e)
             })
             .ToList();
+
+        // En MySQL el servidor habla primero: antes de leer el SNI hay que saludar y recibir el SSLRequest.
+        // mysql_greet va primero y sin matcher; las rutas siguientes ya ven el ClientHello.
+        if (entities.Any(IsMySql))
+            routes.Insert(0, new CaddyTcpRoute { Handle = [new CaddyTcpHandle { Handler = "mysql_greet" }] });
 
         return new CaddyTcpServer
         {

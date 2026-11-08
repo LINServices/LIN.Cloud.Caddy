@@ -45,6 +45,13 @@ public class CaddyTcpHandle
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<CaddyTcpUpstream>? Upstreams { get; set; }
 
+    /// <summary>
+    /// Destino "host:puerto" del handler mysql_proxy (módulo caddy-l4-mysql).
+    /// </summary>
+    [JsonPropertyName("dial")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Dial { get; set; }
+
     [JsonPropertyName("connection_policies")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<CaddyTcpConnectionPolicy>? ConnectionPolicies { get; set; }
