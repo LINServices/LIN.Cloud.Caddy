@@ -25,6 +25,7 @@ internal class TcpRouteService(ITcpRouteRepository repository, ICaddyService cad
 
         if (terminateTls && host.Contains('*'))
             return (false, "El host no puede contener comodines.");
+
         int? previousPort = null;
 
         try
@@ -172,7 +173,7 @@ internal class TcpRouteService(ITcpRouteRepository repository, ICaddyService cad
     private static List<CaddyTcpHandle> BuildHandlers(TcpRouteEntity e)
     {
         if (IsMySql(e))
-            return [new CaddyTcpHandle { Handler = "mysql_proxy", Dial = $"{e.Target}:{e.Port}" }];
+            return [new CaddyTcpHandle { Handler = "mysql_proxy", Dial = $"{e.Target}:{e.Port}", ProxyProtocol = "v2" }];
 
         var handlers = new List<CaddyTcpHandle>();
 
@@ -190,7 +191,9 @@ internal class TcpRouteService(ITcpRouteRepository repository, ICaddyService cad
 
         handlers.Add(new CaddyTcpHandle
         {
-            Upstreams = [new CaddyTcpUpstream { Dial = [$"{e.Target}:{e.Port}"] }]
+            Upstreams = [new CaddyTcpUpstream { Dial = [$"{e.Target}:{e.Port}"] }],
+            // PROXY protocol v2: el destino (imágenes linplatform) ve la IP real del cliente y no la de Caddy.
+            ProxyProtocol = "v2"
         });
 
         return handlers;

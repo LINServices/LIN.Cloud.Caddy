@@ -52,6 +52,13 @@ public class CaddyTcpHandle
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Dial { get; set; }
 
+    /// <summary>
+    /// Versión de PROXY protocol ("v1" o "v2") que el handler proxy envía al destino; null = no enviarla.
+    /// </summary>
+    [JsonPropertyName("proxy_protocol")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProxyProtocol { get; set; }
+
     [JsonPropertyName("connection_policies")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<CaddyTcpConnectionPolicy>? ConnectionPolicies { get; set; }
