@@ -103,9 +103,28 @@ public class ApiKeyAuthenticationHandler(IOptionsMonitor<ApiKeyAuthenticationOpt
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error crítico al validar la API Key en la base de datos.");
+            Context.Items[ValidationUnavailableKey] = true;
             return AuthenticateResult.Fail("Error interno al validar la clave de seguridad.");
         }
 
         return AuthenticateResult.Fail("Invalid or inactive API Key.");
+    }
+
+    private const string ValidationUnavailableKey = "ApiKeyValidationUnavailable";
+
+    /// <summary>
+    /// Si la clave no se pudo validar porque la base de datos no respondió, se responde 503 (temporal)
+    /// en lugar de 401: así los clientes que reintentan (p. ej. el agente de telemetría) no descartan datos.
+    /// </summary>
+    protected override Task HandleChallengeAsync(AuthenticationProperties properties)
+    {
+        if (Context.Items.ContainsKey(ValidationUnavailableKey))
+        {
+            Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            Response.Headers.RetryAfter = "30";
+            return Task.CompletedTask;
+        }
+
+        return base.HandleChallengeAsync(properties);
     }
 }
