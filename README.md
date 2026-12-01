@@ -45,6 +45,22 @@ Asegúrate de configurar los siguientes valores en tu `appsettings.json`:
 - `POST /api/client/restore`: Sincroniza todas las rutas de la DB con Caddy.
 - `GET /api/client/version`: Obtiene la versión del proyecto y de Caddy.
 
+## 📊 Telemetría por host
+
+Caddy escribe un access log JSON por solicitud (`Telemetry:AccessLogPath`, por defecto `/var/log/caddy/access.log`, con rotación).
+Un agente [Vector](https://vector.dev) en el servidor de Caddy lo envía a `POST /api/telemetry/ingest`
+(lo instala `caddy-telemetry.sh` de `LIN.Cloud.Orchestrator/Nodes Configuration`, que pide la API key y envía a `http://127.0.0.1:7059`). Si la API está caída, los eventos quedan en el archivo y en el búfer de
+Vector y se entregan cuando vuelve; la API deduplica, así que los reenvíos no cuentan doble.
+
+Consultas (requieren `X-API-KEY`; fechas en UTC; sin `from`/`to` = últimas 24 h):
+
+- `GET /api/telemetry/hosts`: resumen por host (total, 2xx/3xx/4xx/5xx, latencia promedio y máxima, bytes).
+- `GET /api/telemetry/hosts/{host}`: resumen de un host.
+- `GET /api/telemetry/hosts/{host}/timeline?interval=5m`: serie temporal (`1m`, `5m`, `1h`, `1d`...).
+- `GET /api/telemetry/hosts/{host}/status`: respuestas por código de estado.
+
+Los registros con más de `Telemetry:RetentionDays` días (por defecto 30) se eliminan automáticamente.
+
 ## 🧪 Pruebas
 
 Para ejecutar las pruebas unitarias:

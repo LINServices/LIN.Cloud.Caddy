@@ -1,13 +1,14 @@
 using LIN.Cloud.Caddy.Services.Interfaces;
 using LIN.Cloud.Caddy.Services.Models;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 
 namespace LIN.Cloud.Caddy.Services.Implementations;
 
-internal class CaddyService(HttpClient httpClient, IConfiguration configuration) : ICaddyService
+internal class CaddyService(HttpClient httpClient, IConfiguration configuration, ILogger<CaddyService>? logger = null) : ICaddyService
 {
 
     private readonly string _caddyAdminBaseUrl = configuration["Caddy:AdminBaseUrl"] ?? "http://127.0.0.1:2019";
@@ -25,14 +26,18 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration)
             var urlRoutes = $"{_caddyAdminBaseUrl}/config/apps/http/servers/srv0/routes";
             var listResponse = await httpClient.GetAsync(urlRoutes);
 
-            if (!listResponse.IsSuccessStatusCode)
+            // Sin srv0 o sin rutas (Caddy responde 200 con "null"): se crea el server completo.
+            var routes = listResponse.IsSuccessStatusCode
+                ? await listResponse.Content.ReadFromJsonAsync<List<CaddyRoute>>()
+                : null;
+
+            if (routes is null)
             {
                 await InitializeInfrastructure();
                 var bootstrapResponse = await httpClient.PostAsJsonAsync(urlRoutes, route);
                 return bootstrapResponse.IsSuccessStatusCode;
             }
 
-            var routes = await listResponse.Content.ReadFromJsonAsync<List<CaddyRoute>>() ?? [];
             var hosts = route.Match.SelectMany(m => m.Host).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             if (!UpsertRouteInList(routes, route, hosts))
@@ -141,34 +146,126 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration)
             var layer4 = await GetLayer4Config();
             var tlsHosts = BaseTlsHosts.Concat((await GetTlsHosts() ?? []).Except(BaseTlsHosts)).ToList();
 
-            var fullConfig = new
+            var tls = BuildTlsApp(tlsHosts);
+            object BuildApps(bool accessLogs) => new
             {
-                admin = new { listen = "0.0.0.0:2019" },
-                apps = new
+                layer4,
+                http = new
                 {
-                    layer4,
-                    http = new
+                    servers = new
                     {
-                        servers = new
-                        {
-                            srv0 = new
-                            {
-                                listen = new[] { ":80", ":443" },
-                                routes = routes
-                            }
-                        }
-                    },
-                    tls = BuildTlsApp(tlsHosts)
-                }
+                        srv0 = accessLogs
+                            ? new { listen = new[] { ":80", ":443" }, routes, logs = AccessLogs }
+                            : (object)new { listen = new[] { ":80", ":443" }, routes }
+                    }
+                },
+                tls
             };
 
-            var response = await httpClient.PostAsJsonAsync(url, fullConfig);
-            var ss = await response.Content.ReadAsStringAsync();
-            return response.IsSuccessStatusCode;
+            var admin = new { listen = "0.0.0.0:2019" };
+
+            var response = await httpClient.PostAsJsonAsync(url, new { admin, logging = BuildLogging(), apps = BuildApps(true) });
+            if (response.IsSuccessStatusCode)
+                return true;
+
+            // Si Caddy rechaza el logging (p. ej. no puede crear el archivo de accesos), las rutas se cargan
+            // igual sin telemetría (y sin access log, para no volcar cada solicitud al journal):
+            // la disponibilidad de los sitios tiene prioridad.
+            logger?.LogError("Caddy rechazó la configuración con logging de accesos ({Status}): {Body}. Se carga sin telemetría: las solicitudes NO se registrarán hasta corregirlo y reiniciar la API.",
+                (int)response.StatusCode, await response.Content.ReadAsStringAsync());
+
+            var fallback = await httpClient.PostAsJsonAsync(url, new { admin, apps = BuildApps(false) });
+            if (!fallback.IsSuccessStatusCode)
+                logger?.LogError("Caddy rechazó la configuración ({Status}): {Body}",
+                    (int)fallback.StatusCode, await fallback.Content.ReadAsStringAsync());
+
+            return fallback.IsSuccessStatusCode;
         }
         catch
         {
             return false;
+        }
+    }
+
+    // Nombre del logger de accesos: Caddy lo publica como "http.log.access.<nombre>".
+    private const string AccessLoggerName = "access";
+    private static readonly object AccessLogs = new { default_logger_name = AccessLoggerName };
+
+    /// <summary>
+    /// Logs de acceso en JSON a un archivo local con rotación (sin comprimir). El archivo es el búfer durable:
+    /// un agente (Vector) lo lee con checkpoint y lo envía a /api/telemetry/ingest, reintentando
+    /// mientras la API no esté disponible.
+    /// </summary>
+    private object BuildLogging()
+    {
+        var path = configuration["Telemetry:AccessLogPath"] ?? "/var/log/caddy/access.log";
+        return new
+        {
+            logs = new Dictionary<string, object>
+            {
+                // El log por defecto (stderr) no repite los accesos.
+                ["default"] = new { exclude = new[] { $"http.log.access.{AccessLoggerName}" } },
+                [AccessLoggerName] = new
+                {
+                    writer = new
+                    {
+                        output = "file",
+                        filename = path,
+                        roll_size_mb = 100,
+                        // Sin compresión: el agente (Vector) solo lee *.log, y un archivo rotado debe
+                        // seguir legible por si la API o el agente estuvieron caídos al rotar.
+                        roll_gzip = false,
+                        roll_keep = 20,
+                        roll_keep_days = 30
+                    },
+                    encoder = new { format = "json" },
+                    include = new[] { $"http.log.access.{AccessLoggerName}" }
+                }
+            }
+        };
+    }
+
+    /// <summary>
+    /// Asegura el logging de accesos (telemetría) sin tocar las rutas. Es idempotente; sirve para nodos
+    /// sin rutas, donde no se hace /load al arrancar.
+    /// </summary>
+    public async Task<bool> EnsureAccessLogging()
+    {
+        await _routesSemaphore.WaitAsync();
+        try
+        {
+            var logging = await SetConfig($"{_caddyAdminBaseUrl}/config/logging", BuildLogging());
+            if (!logging)
+            {
+                logger?.LogError("No se pudo configurar el logging de accesos en Caddy; revisa permisos de {Path}.",
+                    configuration["Telemetry:AccessLogPath"] ?? "/var/log/caddy/access.log");
+                return false;
+            }
+
+            // Si srv0 no existe, no se crea aquí (un PUT dejaría un server sin listen ni routes):
+            // CreateRoute lo crea completo, con el logging de accesos, al agregar la primera ruta.
+            var srv0Url = $"{_caddyAdminBaseUrl}/config/apps/http/servers/srv0";
+            var current = await httpClient.GetAsync(srv0Url);
+            if (!current.IsSuccessStatusCode || (await current.Content.ReadAsStringAsync()).Trim() is "" or "null")
+            {
+                logger?.LogInformation("Caddy aún no tiene srv0: el logging de accesos se activará al crear la primera ruta.");
+                return true;
+            }
+
+            var srv0 = await SetConfig($"{srv0Url}/logs", AccessLogs);
+            if (!srv0)
+                logger?.LogError("No se pudo activar el logging de accesos en srv0.");
+
+            return srv0;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(ex, "No se pudo configurar el logging de accesos en Caddy.");
+            return false;
+        }
+        finally
+        {
+            _routesSemaphore.Release();
         }
     }
 
@@ -442,13 +539,16 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration)
             var srv0Config = new
             {
                 listen = new[] { ":80", ":443" },
-                routes = new object[] { }
+                routes = new object[] { },
+                logs = AccessLogs
             };
-            await httpClient.PutAsJsonAsync($"{_caddyAdminBaseUrl}/config/apps/http/servers/srv0", srv0Config);
+            await SetConfig($"{_caddyAdminBaseUrl}/config/apps/http/servers/srv0", srv0Config);
+            if (!await SetConfig($"{_caddyAdminBaseUrl}/config/logging", BuildLogging()))
+                logger?.LogError("No se pudo configurar el logging de accesos en Caddy.");
         }
         catch (Exception ex)
         {
-            System.Console.WriteLine($"Error de inicialización: {ex.Message}");
+            logger?.LogError(ex, "Error de inicialización de Caddy.");
         }
     }
 }

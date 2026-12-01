@@ -23,6 +23,11 @@ public interface ICaddyService
     Task<bool> LoadConfig(List<CaddyRoute> routes);
 
     /// <summary>
+    /// Asegura el logging de accesos de Caddy (telemetría) sin modificar las rutas.
+    /// </summary>
+    Task<bool> EnsureAccessLogging();
+
+    /// <summary>
     /// Crea o reemplaza un server TCP (layer4) en Caddy.
     /// </summary>
     Task<bool> UpsertTcpServer(string name, CaddyTcpServer server);

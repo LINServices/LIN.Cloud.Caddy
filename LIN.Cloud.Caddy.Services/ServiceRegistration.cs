@@ -12,6 +12,7 @@ public static class ServiceRegistration
         services.AddScoped<IRouteService, RouteService>();
         services.AddScoped<ITcpRouteService, TcpRouteService>();
         services.AddScoped<IApiKeyService, ApiKeyService>();
+        services.AddScoped<ITelemetryService, TelemetryService>();
 
         return services;
     }

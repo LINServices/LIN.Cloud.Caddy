@@ -16,6 +16,7 @@ public static class ServiceRegistration
         services.AddScoped<IRouteRepository, RouteRepository>();
         services.AddScoped<ITcpRouteRepository, TcpRouteRepository>();
         services.AddScoped<IApiKeyRepository, ApiKeyRepository>();
+        services.AddScoped<IRequestLogRepository, RequestLogRepository>();
 
         return services;
     }
@@ -54,6 +55,25 @@ BEGIN
 END
 IF COL_LENGTH(N'TcpRoutes', N'TerminateTls') IS NULL
     ALTER TABLE [TcpRoutes] ADD [TerminateTls] bit NOT NULL CONSTRAINT [DF_TcpRoutes_TerminateTls] DEFAULT 0;");
+
+        await db.Database.ExecuteSqlRawAsync(@"
+IF OBJECT_ID(N'[RequestLogs]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [RequestLogs] (
+        [Id]         nvarchar(64)   NOT NULL,
+        [Timestamp]  datetime2      NOT NULL,
+        [Host]       nvarchar(255)  NOT NULL,
+        [Method]     nvarchar(16)   NOT NULL,
+        [Uri]        nvarchar(2048) NOT NULL,
+        [Status]     int            NOT NULL,
+        [DurationMs] float          NOT NULL,
+        [Size]       bigint         NOT NULL,
+        [RemoteIp]   nvarchar(64)   NOT NULL,
+        CONSTRAINT [PK_RequestLogs] PRIMARY KEY NONCLUSTERED ([Id])
+    );
+    CREATE CLUSTERED INDEX [IX_RequestLogs_Timestamp] ON [RequestLogs] ([Timestamp]);
+    CREATE INDEX [IX_RequestLogs_Host_Timestamp] ON [RequestLogs] ([Host], [Timestamp]) INCLUDE ([Status], [DurationMs], [Size]);
+END");
 
         if (!await apiKeyRepo.AnyAsync())
         {
