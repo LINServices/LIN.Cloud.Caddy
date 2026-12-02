@@ -1,6 +1,7 @@
 using LIN.Cloud.Caddy.Persistence.Context;
 using LIN.Cloud.Caddy.Persistence.Models;
 using Microsoft.EntityFrameworkCore;
+using System.Runtime.CompilerServices;
 
 namespace LIN.Cloud.Caddy.Persistence.Repositories.EF;
 
@@ -46,74 +47,81 @@ internal class RequestLogRepository(AppDbContext context) : IRequestLogRepositor
         }
     }
 
-    public async Task<List<HostTelemetrySummary>> GetSummaryAsync(DateTime from, DateTime to, string? host = null)
-    {
-        var query = host is null
-            ? context.Database.SqlQuery<HostTelemetrySummary>($"""
-                SELECT Host,
-                       COUNT_BIG(*) AS Total,
-                       SUM(CASE WHEN Status BETWEEN 200 AND 299 THEN CAST(1 AS bigint) ELSE 0 END) AS Status2xx,
-                       SUM(CASE WHEN Status BETWEEN 300 AND 399 THEN CAST(1 AS bigint) ELSE 0 END) AS Status3xx,
-                       SUM(CASE WHEN Status BETWEEN 400 AND 499 THEN CAST(1 AS bigint) ELSE 0 END) AS Status4xx,
-                       SUM(CASE WHEN Status >= 500 THEN CAST(1 AS bigint) ELSE 0 END) AS Status5xx,
-                       AVG(DurationMs) AS AvgDurationMs,
-                       MAX(DurationMs) AS MaxDurationMs,
-                       SUM(Size) AS TotalBytes
-                FROM RequestLogs
-                WHERE Timestamp >= {from} AND Timestamp < {to}
-                GROUP BY Host
-                """)
-            : context.Database.SqlQuery<HostTelemetrySummary>($"""
-                SELECT Host,
-                       COUNT_BIG(*) AS Total,
-                       SUM(CASE WHEN Status BETWEEN 200 AND 299 THEN CAST(1 AS bigint) ELSE 0 END) AS Status2xx,
-                       SUM(CASE WHEN Status BETWEEN 300 AND 399 THEN CAST(1 AS bigint) ELSE 0 END) AS Status3xx,
-                       SUM(CASE WHEN Status BETWEEN 400 AND 499 THEN CAST(1 AS bigint) ELSE 0 END) AS Status4xx,
-                       SUM(CASE WHEN Status >= 500 THEN CAST(1 AS bigint) ELSE 0 END) AS Status5xx,
-                       AVG(DurationMs) AS AvgDurationMs,
-                       MAX(DurationMs) AS MaxDurationMs,
-                       SUM(Size) AS TotalBytes
-                FROM RequestLogs
-                WHERE Host = {host} AND Timestamp >= {from} AND Timestamp < {to}
-                GROUP BY Host
-                """);
+    private const string Counts = """
+        COUNT_BIG(*) AS Total,
+        ISNULL(SUM(CASE WHEN Status BETWEEN 200 AND 299 THEN CAST(1 AS bigint) ELSE 0 END), 0) AS Status2xx,
+        ISNULL(SUM(CASE WHEN Status BETWEEN 300 AND 399 THEN CAST(1 AS bigint) ELSE 0 END), 0) AS Status3xx,
+        ISNULL(SUM(CASE WHEN Status BETWEEN 400 AND 499 THEN CAST(1 AS bigint) ELSE 0 END), 0) AS Status4xx,
+        ISNULL(SUM(CASE WHEN Status >= 500 THEN CAST(1 AS bigint) ELSE 0 END), 0) AS Status5xx,
+        ISNULL(AVG(DurationMs), 0) AS AvgDurationMs,
+        ISNULL(MAX(DurationMs), 0) AS MaxDurationMs
+        """;
 
-        return await query.ToListAsync();
+    public async Task<List<HostTelemetrySummary>> GetSummaryAsync(DateTime from, DateTime to)
+    {
+        return await context.Database.SqlQuery<HostTelemetrySummary>(Sql(
+            $$"""
+            SELECT Host, {{Counts}}, ISNULL(SUM(Size), 0) AS TotalBytes
+            FROM RequestLogs
+            WHERE Timestamp >= {0} AND Timestamp < {1}
+            GROUP BY Host
+            """, [from, to]))
+            .ToListAsync();
     }
 
-    public async Task<List<TelemetryBucket>> GetTimelineAsync(string host, DateTime from, DateTime to, int bucketMinutes)
+    public async Task<HostTelemetrySummary> GetGroupSummaryAsync(IReadOnlyCollection<string> hosts, DateTime from, DateTime to)
     {
-        return await context.Database.SqlQuery<TelemetryBucket>($"""
-            SELECT b.Start,
-                   COUNT_BIG(*) AS Total,
-                   SUM(CASE WHEN r.Status BETWEEN 200 AND 299 THEN CAST(1 AS bigint) ELSE 0 END) AS Status2xx,
-                   SUM(CASE WHEN r.Status BETWEEN 300 AND 399 THEN CAST(1 AS bigint) ELSE 0 END) AS Status3xx,
-                   SUM(CASE WHEN r.Status BETWEEN 400 AND 499 THEN CAST(1 AS bigint) ELSE 0 END) AS Status4xx,
-                   SUM(CASE WHEN r.Status >= 500 THEN CAST(1 AS bigint) ELSE 0 END) AS Status5xx,
-                   AVG(r.DurationMs) AS AvgDurationMs,
-                   MAX(r.DurationMs) AS MaxDurationMs
+        // Sin GROUP BY: siempre devuelve una fila (Total = 0 si no hay solicitudes).
+        var result = await context.Database.SqlQuery<HostTelemetrySummary>(Sql(
+            $$"""
+            SELECT CAST(N'' AS nvarchar(255)) AS Host, {{Counts}}, ISNULL(SUM(Size), 0) AS TotalBytes
+            FROM RequestLogs
+            WHERE Host IN ({{HostParams(hosts, 2)}}) AND Timestamp >= {0} AND Timestamp < {1}
+            """, [from, to, .. hosts]))
+            .ToListAsync();
+
+        return result.Single();
+    }
+
+    public async Task<List<TelemetryBucket>> GetTimelineAsync(IReadOnlyCollection<string> hosts, DateTime from, DateTime to, int bucketMinutes)
+    {
+        return await context.Database.SqlQuery<TelemetryBucket>(Sql(
+            $$"""
+            SELECT b.Start, {{Counts}}
             FROM RequestLogs r
-            CROSS APPLY (SELECT CAST(DATEADD(MINUTE, (DATEDIFF(MINUTE, 0, r.Timestamp) / {bucketMinutes}) * {bucketMinutes}, 0) AS datetime2) AS Start) b
-            WHERE r.Host = {host} AND r.Timestamp >= {from} AND r.Timestamp < {to}
+            CROSS APPLY (SELECT CAST(DATEADD(MINUTE, (DATEDIFF(MINUTE, 0, r.Timestamp) / {2}) * {2}, 0) AS datetime2) AS Start) b
+            WHERE r.Host IN ({{HostParams(hosts, 3)}}) AND r.Timestamp >= {0} AND r.Timestamp < {1}
             GROUP BY b.Start
-            """)
+            """, [from, to, bucketMinutes, .. hosts]))
             .OrderBy(b => b.Start)
             .ToListAsync();
     }
 
-    public async Task<List<StatusCount>> GetStatusCountsAsync(string host, DateTime from, DateTime to)
+    public async Task<List<StatusCount>> GetStatusCountsAsync(IReadOnlyCollection<string> hosts, DateTime from, DateTime to)
     {
-        return await context.Database.SqlQuery<StatusCount>($"""
-            SELECT Status,
-                   COUNT_BIG(*) AS Total,
-                   AVG(DurationMs) AS AvgDurationMs
+        return await context.Database.SqlQuery<StatusCount>(Sql(
+            $$"""
+            SELECT Status, COUNT_BIG(*) AS Total, AVG(DurationMs) AS AvgDurationMs
             FROM RequestLogs
-            WHERE Host = {host} AND Timestamp >= {from} AND Timestamp < {to}
+            WHERE Host IN ({{HostParams(hosts, 2)}}) AND Timestamp >= {0} AND Timestamp < {1}
             GROUP BY Status
-            """)
+            """, [from, to, .. hosts]))
             .OrderBy(s => s.Status)
             .ToListAsync();
     }
+
+    /// <summary>
+    /// "{first}, {first+1}, ..." para un IN parametrizado (cada host viaja como parámetro, nunca como texto SQL).
+    /// </summary>
+    private static string HostParams(IReadOnlyCollection<string> hosts, int first)
+    {
+        if (hosts.Count == 0)
+            throw new ArgumentException("Se requiere al menos un host.", nameof(hosts));
+
+        return string.Join(", ", Enumerable.Range(first, hosts.Count).Select(i => $"{{{i}}}"));
+    }
+
+    private static FormattableString Sql(string format, object[] args) => FormattableStringFactory.Create(format, args);
 
     // Borrado por lotes: transacciones cortas que no superan el timeout, por debajo del umbral de
     // escalado de bloqueos de SQL Server (5000 por objeto), así la ingesta sigue funcionando.

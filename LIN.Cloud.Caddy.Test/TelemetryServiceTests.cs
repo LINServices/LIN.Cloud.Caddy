@@ -127,4 +127,42 @@ public class TelemetryServiceTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => _service.Ingest(SampleLine));
     }
+
+    [Fact]
+    public void NormalizeHosts_SplitsCommasLowercasesAndDedupes()
+    {
+        var hosts = TelemetryService.NormalizeHosts(["App.com, www.app.com", "app.com:443", " ", "WWW.APP.COM"]);
+
+        Assert.Equal(["app.com", "www.app.com"], hosts);
+    }
+
+    [Fact]
+    public async Task GroupQueries_ValidateHostList()
+    {
+        var empty = await _service.GetStatusCounts([" ", ","], null, null);
+        Assert.False(empty.Success);
+
+        var tooMany = await _service.GetTimeline(Enumerable.Range(0, 101).Select(i => $"h{i}.com"), null, null, null);
+        Assert.False(tooMany.Success);
+
+        _repoMock.Verify(r => r.GetStatusCountsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task GetHostSummary_GroupsHostsAndReturnsNullWhenEmpty()
+    {
+        _repoMock.Setup(r => r.GetGroupSummaryAsync(It.Is<IReadOnlyCollection<string>>(h => h.SequenceEqual(new[] { "a.com", "b.com" })), It.IsAny<DateTime>(), It.IsAny<DateTime>()))
+            .ReturnsAsync(new HostTelemetrySummary { Total = 7 });
+
+        var found = await _service.GetHostSummary(["a.com", "B.com"], null, null);
+        Assert.True(found.Success);
+        Assert.Equal("a.com,b.com", found.Data!.Host);
+        Assert.Equal(7, found.Data.Total);
+
+        _repoMock.Setup(r => r.GetGroupSummaryAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>()))
+            .ReturnsAsync(new HostTelemetrySummary());
+        var none = await _service.GetHostSummary(["c.com"], null, null);
+        Assert.True(none.Success);
+        Assert.Null(none.Data);
+    }
 }

@@ -13,6 +13,7 @@ internal class TelemetryService(IRequestLogRepository repository) : ITelemetrySe
 {
     private static readonly TimeSpan DefaultRange = TimeSpan.FromHours(24);
     private const int MaxBuckets = 2000;
+    internal const int MaxHosts = 100;
 
     public async Task<IngestResult> Ingest(string payload)
     {
@@ -177,15 +178,47 @@ internal class TelemetryService(IRequestLogRepository repository) : ITelemetrySe
     // SQL Server devuelve datetime2 sin zona (Kind=Unspecified); los datos se guardan en UTC.
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
-    public async Task<HostTelemetrySummary?> GetHostSummary(string host, DateTime? from, DateTime? to)
+    /// <summary>
+    /// Normaliza, quita duplicados y separa por comas ("a.com,b.com" equivale a dos hosts).
+    /// </summary>
+    internal static List<string> NormalizeHosts(IEnumerable<string>? hosts)
     {
-        var (start, end) = Range(from, to);
-        var result = await repository.GetSummaryAsync(start, end, NormalizeHost(host));
-        return result.FirstOrDefault();
+        return (hosts ?? [])
+            .SelectMany(h => (h ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Select(h => Truncate(NormalizeHost(h), 255))
+            .Where(h => h.Length > 0)
+            .Distinct()
+            .ToList();
     }
 
-    public async Task<(bool Success, string Message, List<TelemetryBucket> Data)> GetTimeline(string host, DateTime? from, DateTime? to, string? interval)
+    private static string? ValidateHosts(List<string> hosts) => hosts.Count switch
     {
+        0 => "Se requiere al menos un host.",
+        > MaxHosts => $"Se admiten como máximo {MaxHosts} hosts por consulta.",
+        _ => null
+    };
+
+    public async Task<(bool Success, string Message, HostTelemetrySummary? Data)> GetHostSummary(IEnumerable<string> hosts, DateTime? from, DateTime? to)
+    {
+        var list = NormalizeHosts(hosts);
+        if (ValidateHosts(list) is { } error)
+            return (false, error, null);
+
+        var (start, end) = Range(from, to);
+        var summary = await repository.GetGroupSummaryAsync(list, start, end);
+        if (summary.Total == 0)
+            return (true, string.Empty, null);
+
+        summary.Host = string.Join(",", list);
+        return (true, string.Empty, summary);
+    }
+
+    public async Task<(bool Success, string Message, List<TelemetryBucket> Data)> GetTimeline(IEnumerable<string> hosts, DateTime? from, DateTime? to, string? interval)
+    {
+        var list = NormalizeHosts(hosts);
+        if (ValidateHosts(list) is { } error)
+            return (false, error, []);
+
         var bucketMinutes = ParseInterval(interval);
         if (bucketMinutes is null)
             return (false, "Intervalo inválido. Use: 1m, 5m, 15m, 1h, 6h, 1d (o minute, hour, day).", []);
@@ -197,7 +230,7 @@ internal class TelemetryService(IRequestLogRepository repository) : ITelemetrySe
         if ((end - start).TotalMinutes / bucketMinutes.Value > MaxBuckets)
             return (false, $"El rango produce más de {MaxBuckets} intervalos; use un intervalo mayor.", []);
 
-        var data = await repository.GetTimelineAsync(NormalizeHost(host), start, end, bucketMinutes.Value);
+        var data = await repository.GetTimelineAsync(list, start, end, bucketMinutes.Value);
         foreach (var bucket in data)
             bucket.Start = Utc(bucket.Start);
 
@@ -228,10 +261,14 @@ internal class TelemetryService(IRequestLogRepository repository) : ITelemetrySe
         return minutes is > 0 and <= 43200 ? minutes : null;
     }
 
-    public async Task<List<StatusCount>> GetStatusCounts(string host, DateTime? from, DateTime? to)
+    public async Task<(bool Success, string Message, List<StatusCount> Data)> GetStatusCounts(IEnumerable<string> hosts, DateTime? from, DateTime? to)
     {
+        var list = NormalizeHosts(hosts);
+        if (ValidateHosts(list) is { } error)
+            return (false, error, []);
+
         var (start, end) = Range(from, to);
-        return await repository.GetStatusCountsAsync(NormalizeHost(host), start, end);
+        return (true, string.Empty, await repository.GetStatusCountsAsync(list, start, end));
     }
 
     public async Task<int> PurgeOld(int retentionDays, CancellationToken cancellationToken = default)
