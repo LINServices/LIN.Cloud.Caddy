@@ -48,38 +48,73 @@ public class TelemetryController(ITelemetryService telemetryService, ILogger<Tel
         return Ok(await telemetryService.GetSummary(from, to));
     }
 
+    // Los endpoints siguientes aceptan uno o varios hosts y los agregan como si fueran uno solo:
+    //   GET api/telemetry/summary?host=app.com&host=www.app.com   (también host=app.com,www.app.com)
+    //   GET api/telemetry/hosts/app.com,www.app.com              (forma por ruta, compatible con la anterior)
+
     /// <summary>
-    /// Resumen de un host.
+    /// Resumen de uno o varios hosts agrupados.
+    /// </summary>
+    [HttpGet("summary")]
+    public Task<IActionResult> GetGroup([FromQuery(Name = "host")] string[] hosts, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
+        => Summary(hosts, from, to);
+
+    /// <summary>
+    /// Resumen de uno o varios hosts (separados por coma) agrupados.
     /// </summary>
     [HttpGet("hosts/{host}")]
-    public async Task<IActionResult> GetHost(string host, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
-    {
-        var summary = await telemetryService.GetHostSummary(host, from, to);
-        if (summary is null)
-            return NotFound($"Sin solicitudes registradas para '{host}' en el rango.");
-
-        return Ok(summary);
-    }
+    public Task<IActionResult> GetHost(string host, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
+        => Summary([host], from, to);
 
     /// <summary>
-    /// Serie temporal de un host. interval: 1m, 5m, 15m, 1h (por defecto), 6h, 1d...
+    /// Serie temporal de uno o varios hosts agrupados. interval: 1m, 5m, 15m, 1h (por defecto), 6h, 1d...
+    /// </summary>
+    [HttpGet("timeline")]
+    public Task<IActionResult> GetGroupTimeline([FromQuery(Name = "host")] string[] hosts, [FromQuery] DateTime? from, [FromQuery] DateTime? to, [FromQuery] string? interval)
+        => Timeline(hosts, from, to, interval);
+
+    /// <summary>
+    /// Serie temporal de uno o varios hosts (separados por coma) agrupados.
     /// </summary>
     [HttpGet("hosts/{host}/timeline")]
-    public async Task<IActionResult> GetTimeline(string host, [FromQuery] DateTime? from, [FromQuery] DateTime? to, [FromQuery] string? interval)
+    public Task<IActionResult> GetTimeline(string host, [FromQuery] DateTime? from, [FromQuery] DateTime? to, [FromQuery] string? interval)
+        => Timeline([host], from, to, interval);
+
+    /// <summary>
+    /// Respuestas por código de estado de uno o varios hosts agrupados.
+    /// </summary>
+    [HttpGet("status")]
+    public Task<IActionResult> GetGroupStatus([FromQuery(Name = "host")] string[] hosts, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
+        => Status(hosts, from, to);
+
+    /// <summary>
+    /// Respuestas por código de estado de uno o varios hosts (separados por coma) agrupados.
+    /// </summary>
+    [HttpGet("hosts/{host}/status")]
+    public Task<IActionResult> GetStatus(string host, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
+        => Status([host], from, to);
+
+    private async Task<IActionResult> Summary(string[] hosts, DateTime? from, DateTime? to)
     {
-        var (success, message, data) = await telemetryService.GetTimeline(host, from, to, interval);
+        var (success, message, data) = await telemetryService.GetHostSummary(hosts, from, to);
         if (!success)
             return BadRequest(message);
+
+        if (data is null)
+            return NotFound($"Sin solicitudes registradas para '{string.Join(",", hosts)}' en el rango.");
 
         return Ok(data);
     }
 
-    /// <summary>
-    /// Cantidad de respuestas por código de estado de un host.
-    /// </summary>
-    [HttpGet("hosts/{host}/status")]
-    public async Task<IActionResult> GetStatus(string host, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
+    private async Task<IActionResult> Timeline(string[] hosts, DateTime? from, DateTime? to, string? interval)
     {
-        return Ok(await telemetryService.GetStatusCounts(host, from, to));
+        var (success, message, data) = await telemetryService.GetTimeline(hosts, from, to, interval);
+        return success ? Ok(data) : BadRequest(message);
+    }
+
+    private async Task<IActionResult> Status(string[] hosts, DateTime? from, DateTime? to)
+    {
+        var (success, message, data) = await telemetryService.GetStatusCounts(hosts, from, to);
+        return success ? Ok(data) : BadRequest(message);
     }
 }

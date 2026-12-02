@@ -55,9 +55,12 @@ Vector y se entregan cuando vuelve; la API deduplica, así que los reenvíos no 
 Consultas (requieren `X-API-KEY`; fechas en UTC; sin `from`/`to` = últimas 24 h):
 
 - `GET /api/telemetry/hosts`: resumen por host (total, 2xx/3xx/4xx/5xx, latencia promedio y máxima, bytes).
-- `GET /api/telemetry/hosts/{host}`: resumen de un host.
-- `GET /api/telemetry/hosts/{host}/timeline?interval=5m`: serie temporal (`1m`, `5m`, `1h`, `1d`...).
-- `GET /api/telemetry/hosts/{host}/status`: respuestas por código de estado.
+- `GET /api/telemetry/summary?host=app.com&host=www.app.com`: resumen de uno o varios hosts **agrupados como uno solo**.
+- `GET /api/telemetry/timeline?host=...&interval=5m`: serie temporal agrupada (`1m`, `5m`, `1h`, `1d`...).
+- `GET /api/telemetry/status?host=...`: respuestas por código de estado, agrupadas.
+
+`host` se repite o se separa por comas (máximo 100). También se puede usar la forma por ruta:
+`/api/telemetry/hosts/{host}`, `/hosts/{host}/timeline` y `/hosts/{host}/status`, donde `{host}` es uno o varios hosts separados por coma.
 
 Los registros con más de `Telemetry:RetentionDays` días (por defecto 30) se eliminan automáticamente.
 
