@@ -56,6 +56,11 @@ END
 IF COL_LENGTH(N'TcpRoutes', N'TerminateTls') IS NULL
     ALTER TABLE [TcpRoutes] ADD [TerminateTls] bit NOT NULL CONSTRAINT [DF_TcpRoutes_TerminateTls] DEFAULT 0;");
 
+        // Dueño lógico de la ruta (D17); nullable porque las rutas existentes no tienen dueño.
+        await db.Database.ExecuteSqlRawAsync(@"
+IF COL_LENGTH(N'Routes', N'Owner') IS NULL
+    ALTER TABLE [Routes] ADD [Owner] nvarchar(200) NULL;");
+
         await db.Database.ExecuteSqlRawAsync(@"
 IF OBJECT_ID(N'[RequestLogs]', N'U') IS NULL
 BEGIN

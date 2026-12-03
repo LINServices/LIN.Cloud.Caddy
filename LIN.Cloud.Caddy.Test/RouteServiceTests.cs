@@ -42,7 +42,7 @@ public class RouteServiceTests
         Assert.Equal("Registro completado con éxito.", result.message);
         _repositoryMock.Verify(r => r.AddAsync(It.Is<RouteEntity>(e => e.Id == id && e.Host == host && e.Port == port && e.Target == target)), Times.Once);
         _repositoryMock.Verify(r => r.SaveChangesAsync(), Times.Once);
-        _caddyServiceMock.Verify(c => c.CreateRoute(It.Is<CaddyRoute>(r => r.Id == id)), Times.Once);
+        _caddyServiceMock.Verify(c => c.CreateRoute(It.Is<CaddyRoute>(r => r.Id == host)), Times.Once);
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public class RouteServiceTests
 
         // Verificación
         Assert.False(result.success);
-        Assert.Equal("Se guardó en la base de datos pero falló la actualización en Caddy.", result.message);
+        Assert.Equal("Falló la actualización en Caddy; se revirtió el registro en la base de datos.", result.message);
     }
 
     [Fact]
@@ -138,5 +138,155 @@ public class RouteServiceTests
         // Verificación
         Assert.Equal(expectedVersion, result);
         _caddyServiceMock.Verify(c => c.GetVersion(), Times.Once);
+    }
+
+    // ---------------------------------------------------------------------
+    // Guardia de dueño (D17)
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public async Task CreateRegistration_HostOwnedByOtherOwner_ReturnsHostOwnedByOther()
+    {
+        // Preparación
+        var host = "anacafe.com";
+        var other = new RouteEntity { Id = "custom_10_1", Host = host, Port = 80, Target = "10.0.0.1", Owner = "res:10" };
+        _repositoryMock.Setup(r => r.GetByIdAsync("custom_11_1")).ReturnsAsync((RouteEntity?)null);
+        _repositoryMock.Setup(r => r.GetAllByHostAsync(host)).ReturnsAsync(new List<RouteEntity> { other });
+
+        // Acción
+        var result = await _routeService.CreateRegistration("custom_11_1", host, 80, "10.0.0.2", owner: "res:11");
+
+        // Verificación
+        Assert.False(result.success);
+        Assert.Equal("host_owned_by_other", result.message);
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task CreateRegistration_SameOwnerOtherId_JoinsUpstreams()
+    {
+        // Preparación
+        var host = "anacafe.com";
+        var other = new RouteEntity { Id = "custom_10_1", Host = host, Port = 80, Target = "10.0.0.1", Owner = "res:10" };
+        _repositoryMock.Setup(r => r.GetByIdAsync("custom_10_2")).ReturnsAsync((RouteEntity?)null);
+        _repositoryMock.Setup(r => r.GetAllByHostAsync(host)).ReturnsAsync(new List<RouteEntity> { other });
+        _caddyServiceMock.Setup(c => c.CreateRoute(It.IsAny<CaddyRoute>())).ReturnsAsync(true);
+
+        // Acción
+        var result = await _routeService.CreateRegistration("custom_10_2", host, 8080, "10.0.0.2", owner: "res:10");
+
+        // Verificación
+        Assert.True(result.success);
+        _repositoryMock.Verify(r => r.AddAsync(It.Is<RouteEntity>(e => e.Id == "custom_10_2" && e.Owner == "res:10")), Times.Once);
+        _caddyServiceMock.Verify(c => c.CreateRoute(It.Is<CaddyRoute>(r =>
+            r.Id == host &&
+            r.Handle[1].Upstreams!.Count == 2 &&
+            r.Handle[1].Upstreams!.Any(u => u.Dial == "10.0.0.1:80") &&
+            r.Handle[1].Upstreams!.Any(u => u.Dial == "10.0.0.2:8080"))), Times.Once);
+    }
+
+    [Fact]
+    public async Task CreateRegistration_PlatformRouteWithoutOwner_RejectsOwnedRoute()
+    {
+        // Preparación
+        var host = "app.linapps.xyz";
+        var platform = new RouteEntity { Id = "app_1", Host = host, Port = 80, Target = "10.0.0.1", Owner = null };
+        _repositoryMock.Setup(r => r.GetByIdAsync("custom_10_1")).ReturnsAsync((RouteEntity?)null);
+        _repositoryMock.Setup(r => r.GetAllByHostAsync(host)).ReturnsAsync(new List<RouteEntity> { platform });
+
+        // Acción
+        var result = await _routeService.CreateRegistration("custom_10_1", host, 80, "10.0.0.2", owner: "res:10");
+
+        // Verificación
+        Assert.False(result.success);
+        Assert.Equal("host_owned_by_other", result.message);
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task CreateRegistration_ReRegisterSameIdSameOwner_UpdatesRow()
+    {
+        // Preparación
+        var host = "anacafe.com";
+        var existing = new RouteEntity { Id = "custom_10_1", Host = host, Port = 80, Target = "10.0.0.1", Owner = "res:10" };
+        _repositoryMock.Setup(r => r.GetByIdAsync("custom_10_1")).ReturnsAsync(existing);
+        _repositoryMock.Setup(r => r.GetAllByHostAsync(host)).ReturnsAsync(new List<RouteEntity> { existing });
+        _caddyServiceMock.Setup(c => c.CreateRoute(It.IsAny<CaddyRoute>())).ReturnsAsync(true);
+
+        // Acción
+        var result = await _routeService.CreateRegistration("custom_10_1", host, 9090, "10.0.0.9", owner: "res:10");
+
+        // Verificación
+        Assert.True(result.success);
+        Assert.Equal(9090, existing.Port);
+        Assert.Equal("10.0.0.9", existing.Target);
+        Assert.Equal("res:10", existing.Owner);
+        _repositoryMock.Verify(r => r.AddAsync(It.IsAny<RouteEntity>()), Times.Never);
+        _repositoryMock.Verify(r => r.SaveChangesAsync(), Times.Once);
+        _caddyServiceMock.Verify(c => c.CreateRoute(It.Is<CaddyRoute>(r =>
+            r.Handle[1].Upstreams!.Count == 1 && r.Handle[1].Upstreams![0].Dial == "10.0.0.9:9090")), Times.Once);
+    }
+
+    [Fact]
+    public async Task CreateRegistration_CustomIdWithoutOwner_ReturnsOwnerRequired()
+    {
+        // Acción
+        var result = await _routeService.CreateRegistration("custom_5_9", "anacafe.com", 80, "10.0.0.1");
+
+        // Verificación
+        Assert.False(result.success);
+        Assert.Equal("owner_required", result.message);
+        _repositoryMock.Verify(r => r.GetByIdAsync(It.IsAny<string>()), Times.Never);
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task CreateRegistration_UpsertWithoutOwnerOverOwnedRow_KeepsOwner()
+    {
+        // Preparación
+        var existing = new RouteEntity { Id = "site_1", Host = "anacafe.com", Port = 80, Target = "10.0.0.1", Owner = "res:10" };
+        _repositoryMock.Setup(r => r.GetByIdAsync("site_1")).ReturnsAsync(existing);
+
+        // Acción
+        var result = await _routeService.CreateRegistration("site_1", "anacafe.com", 8080, "10.0.0.2");
+
+        // Verificación
+        Assert.False(result.success);
+        Assert.Equal("owner_required", result.message);
+        Assert.Equal("res:10", existing.Owner);
+        Assert.Equal(80, existing.Port);
+        Assert.Equal("10.0.0.1", existing.Target);
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task CreateRegistration_CaddyFailureOnNewRow_DeletesRow()
+    {
+        // Preparación
+        var host = "anacafe.com";
+        _repositoryMock.Setup(r => r.GetByIdAsync("custom_10_1")).ReturnsAsync((RouteEntity?)null);
+        _repositoryMock.Setup(r => r.GetAllByHostAsync(host)).ReturnsAsync(new List<RouteEntity>());
+        _caddyServiceMock.Setup(c => c.CreateRoute(It.IsAny<CaddyRoute>())).ReturnsAsync(false);
+
+        // Acción
+        var result = await _routeService.CreateRegistration("custom_10_1", host, 80, "10.0.0.1", owner: "res:10");
+
+        // Verificación
+        Assert.False(result.success);
+        _repositoryMock.Verify(r => r.AddAsync(It.Is<RouteEntity>(e => e.Id == "custom_10_1")), Times.Once);
+        _repositoryMock.Verify(r => r.DeleteAsync("custom_10_1"), Times.Once);
+        _repositoryMock.Verify(r => r.SaveChangesAsync(), Times.Exactly(2));
+    }
+
+    /// <summary>
+    /// Comprueba que no se escribió nada en la base de datos ni en Caddy.
+    /// </summary>
+    private void AssertNothingWritten()
+    {
+        _repositoryMock.Verify(r => r.AddAsync(It.IsAny<RouteEntity>()), Times.Never);
+        _repositoryMock.Verify(r => r.DeleteAsync(It.IsAny<string>()), Times.Never);
+        _repositoryMock.Verify(r => r.SaveChangesAsync(), Times.Never);
+        _caddyServiceMock.Verify(c => c.CreateRoute(It.IsAny<CaddyRoute>()), Times.Never);
+        _caddyServiceMock.Verify(c => c.DeleteRoute(It.IsAny<string>()), Times.Never);
     }
 }
