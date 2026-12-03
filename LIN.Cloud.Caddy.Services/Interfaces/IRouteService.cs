@@ -9,7 +9,8 @@ public interface IRouteService
     /// <param name="host">Host o dominio de la ruta.</param>
     /// <param name="target">IP o host del servicio destino.</param>
     /// <param name="isActive">Indica si la ruta debe estar activa.</param>
-    Task<(bool success, string message)> CreateRegistration(string id, string host, int port, string target, bool isActive = true);
+    /// <param name="owner">Dueño lógico de la ruta (por ejemplo "res:{id}"); null para rutas de plataforma.</param>
+    Task<(bool success, string message)> CreateRegistration(string id, string host, int port, string target, bool isActive = true, string? owner = null);
 
     /// <summary>
     /// Actualiza el estado activo/inactivo de un registro y sincroniza con Caddy.

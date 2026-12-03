@@ -45,6 +45,23 @@ Asegúrate de configurar los siguientes valores en tu `appsettings.json`:
 - `POST /api/client/restore`: Sincroniza todas las rutas de la DB con Caddy.
 - `GET /api/client/version`: Obtiene la versión del proyecto y de Caddy.
 
+### Dueño de las rutas (`Owner`)
+
+`POST /api/client/register` acepta un campo opcional `Owner` (cadena de hasta 200 caracteres, por ejemplo `res:{appResourceId}`)
+que se guarda en la columna `Routes.Owner`. Sirve para que nunca se mezclen en un mismo host upstreams de dueños distintos:
+
+1. Un `Id` que empiece por `custom_` **exige** `Owner`; si no llega → `400 owner_required`.
+2. Un re-registro (upsert por `Id`) sin `Owner` sobre una ruta que ya lo tiene → `400 owner_required`; el `Owner` se conserva.
+3. Si el host ya tiene otra ruta (otro `Id`) con un `Owner` distinto, o una tiene `Owner` y la otra no → `400 host_owned_by_other`.
+   Con el mismo `Owner` y otro `Id` (réplicas, swap) los upstreams se suman a la misma ruta.
+4. Si la llamada a la API de Caddy falla después de guardar, la fila se revierte (se borra si era nueva o se restauran sus valores).
+5. `PATCH /{id}/state` y `POST /restore` no comprueban el `Owner`: el invariante se garantiza al registrar.
+
+En los casos 1-3 no se modifica ni la base de datos ni la configuración de Caddy. El cuerpo del 400 es el código en texto
+(`host_owned_by_other` u `owner_required`); `LIN.Access.Caddy` lo traduce a `ResourceExist` e `InvalidParam`.
+Las rutas sin `Owner` que no son `custom_` (dominios de plataforma) funcionan como siempre.
+`Owner` vacío o en blanco se trata como `null`.
+
 ## 📊 Telemetría por host
 
 Caddy escribe un access log JSON por solicitud (`Telemetry:AccessLogPath`, por defecto `/var/log/caddy/access.log`, con rotación).

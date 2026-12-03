@@ -18,4 +18,10 @@ public class RouteEntity
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public bool IsActive { get; set; } = true;
+
+    /// <summary>
+    /// Dueño lógico de la ruta (por ejemplo "res:{appResourceId}"). Null en rutas de plataforma.
+    /// </summary>
+    [MaxLength(200)]
+    public string? Owner { get; set; }
 }
