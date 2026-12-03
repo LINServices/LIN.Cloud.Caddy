@@ -1,5 +1,5 @@
-using LIN.Cloud.Caddy.Models;
-using LIN.Cloud.Caddy.Services.Interfaces;
+using LIN.Cloud.Caddy.Dtos.Requests;
+using LIN.Cloud.Caddy.Services.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -13,6 +13,9 @@ namespace LIN.Cloud.Caddy.Controllers;
 [Route("api/[controller]")]
 public class TcpController(ITcpRouteService tcpRouteService) : ControllerBase
 {
+    /// <summary>
+    /// Registra un servicio TCP en Caddy. Responde 400 si el registro no es válido.
+    /// </summary>
     [HttpPost("register")]
     public async Task<IActionResult> Register([FromBody] TcpRegistrationRequest request)
     {
@@ -23,12 +26,18 @@ public class TcpController(ITcpRouteService tcpRouteService) : ControllerBase
         return Ok(message);
     }
 
+    /// <summary>
+    /// Lista todos los servicios TCP registrados.
+    /// </summary>
     [HttpGet]
     public async Task<IActionResult> GetAll()
     {
         return Ok(await tcpRouteService.GetAll());
     }
 
+    /// <summary>
+    /// Activa o desactiva un servicio TCP registrado.
+    /// </summary>
     [HttpPatch("{id}/state")]
     public async Task<IActionResult> UpdateState(string id, [FromBody] UpdateStateRequest request)
     {
@@ -39,6 +48,9 @@ public class TcpController(ITcpRouteService tcpRouteService) : ControllerBase
         return Ok(message);
     }
 
+    /// <summary>
+    /// Elimina un servicio TCP registrado.
+    /// </summary>
     [HttpDelete("remove/{id}")]
     public async Task<IActionResult> Remove(string id)
     {
@@ -49,6 +61,9 @@ public class TcpController(ITcpRouteService tcpRouteService) : ControllerBase
         return Ok(message);
     }
 
+    /// <summary>
+    /// Vuelve a cargar en Caddy todos los servicios TCP guardados. Responde 500 si Caddy no los acepta.
+    /// </summary>
     [HttpPost("restore")]
     public async Task<IActionResult> Restore()
     {

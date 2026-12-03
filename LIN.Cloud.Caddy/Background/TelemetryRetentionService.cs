@@ -1,4 +1,4 @@
-using LIN.Cloud.Caddy.Services.Interfaces;
+using LIN.Cloud.Caddy.Services.Services;
 
 namespace LIN.Cloud.Caddy.Background;
 
@@ -18,23 +18,37 @@ public class TelemetryRetentionService(IServiceScopeFactory scopeFactory, IConfi
         using var timer = new PeriodicTimer(Period);
         do
         {
-            try
-            {
-                using var scope = scopeFactory.CreateScope();
-                var telemetry = scope.ServiceProvider.GetRequiredService<ITelemetryService>();
-                var deleted = await telemetry.PurgeOld(retentionDays, stoppingToken);
-                if (deleted > 0)
-                    logger.LogInformation("Telemetría: {Deleted} registros con más de {Days} días eliminados.", deleted, retentionDays);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
+            if (!await TryPurgeAsync(retentionDays, stoppingToken))
                 return;
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Telemetría: error al aplicar la retención.");
-            }
         }
         while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+
+    // Devuelve false solo cuando el servicio se está deteniendo.
+    private async Task<bool> TryPurgeAsync(int retentionDays, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PurgeAsync(retentionDays, stoppingToken);
+            return true;
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Telemetría: error al aplicar la retención.");
+            return true;
+        }
+    }
+
+    private async Task PurgeAsync(int retentionDays, CancellationToken stoppingToken)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var telemetry = scope.ServiceProvider.GetRequiredService<ITelemetryService>();
+        var deleted = await telemetry.PurgeOld(retentionDays, stoppingToken);
+        if (deleted > 0)
+            logger.LogInformation("Telemetría: {Deleted} registros con más de {Days} días eliminados.", deleted, retentionDays);
     }
 }

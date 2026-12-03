@@ -1,4 +1,4 @@
-using LIN.Cloud.Caddy.Persistence.Models;
+using LIN.Cloud.Caddy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace LIN.Cloud.Caddy.Persistence.Context;
@@ -14,15 +14,13 @@ internal class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(
     {
         base.OnModelCreating(modelBuilder);
 
-        // Configuramos el índice en Host para búsquedas más rápidas
-        modelBuilder.Entity<RouteEntity>()
-            .HasIndex(r => r.Host);
+        modelBuilder.Entity<RouteEntity>().HasIndex(r => r.Host);
 
         modelBuilder.Entity<TcpRouteEntity>()
             .HasIndex(r => new { r.ListenPort, r.Host })
             .IsUnique();
 
-        // Mismo esquema que el script de ServiceRegistration (bases existentes): el Id es un hash
+        // Mismo esquema que el script de ServiceCollectionExtensions (bases existentes): el Id es un hash
         // aleatorio, así que la tabla se agrupa por Timestamp (inserciones al final, sin page splits).
         var requestLogs = modelBuilder.Entity<RequestLogEntity>();
         requestLogs.HasKey(r => r.Id).IsClustered(false);

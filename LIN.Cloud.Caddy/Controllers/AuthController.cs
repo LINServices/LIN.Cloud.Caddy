@@ -1,5 +1,5 @@
-using LIN.Cloud.Caddy.Models;
-using LIN.Cloud.Caddy.Services.Interfaces;
+using LIN.Cloud.Caddy.Dtos.Requests;
+using LIN.Cloud.Caddy.Services.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -10,6 +10,9 @@ namespace LIN.Cloud.Caddy.Controllers;
 [Route("api/[controller]")]
 public class AuthController(IApiKeyService apiKeyService) : ControllerBase
 {
+    /// <summary>
+    /// Lista todas las API Keys registradas.
+    /// </summary>
     [HttpGet("keys")]
     public async Task<IActionResult> GetKeys()
     {
@@ -17,6 +20,9 @@ public class AuthController(IApiKeyService apiKeyService) : ControllerBase
         return Ok(keys);
     }
 
+    /// <summary>
+    /// Genera una nueva API Key. Responde 400 si no se indica descripción.
+    /// </summary>
     [HttpPost("generate")]
     public async Task<IActionResult> Generate([FromBody] KeyGenerationRequest request)
     {
@@ -27,11 +33,14 @@ public class AuthController(IApiKeyService apiKeyService) : ControllerBase
         return Ok(newKey);
     }
 
+    /// <summary>
+    /// Desactiva una API Key. Responde 404 si no existe.
+    /// </summary>
     [HttpDelete("deactivate/{key}")]
     public async Task<IActionResult> Deactivate(string key)
     {
-        var result = await apiKeyService.DeactivateKey(key);
-        if (!result)
+        var deactivated = await apiKeyService.DeactivateKey(key);
+        if (!deactivated)
             return NotFound("Key not found.");
 
         return Ok("Key deactivated.");

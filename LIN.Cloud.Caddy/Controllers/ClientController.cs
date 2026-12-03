@@ -1,5 +1,6 @@
-﻿using LIN.Cloud.Caddy.Models;
-using LIN.Cloud.Caddy.Services.Interfaces;
+using System.Reflection;
+using LIN.Cloud.Caddy.Dtos.Requests;
+using LIN.Cloud.Caddy.Services.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -10,6 +11,9 @@ namespace LIN.Cloud.Caddy.Controllers;
 [Route("api/[controller]")]
 public class ClientController(IRouteService routeService) : ControllerBase
 {
+    /// <summary>
+    /// Registra una ruta HTTP en Caddy. Responde 400 si el registro no es válido.
+    /// </summary>
     [HttpPost("register")]
     public async Task<IActionResult> Register([FromBody] RegistrationRequest request)
     {
@@ -20,6 +24,9 @@ public class ClientController(IRouteService routeService) : ControllerBase
         return Ok(message);
     }
 
+    /// <summary>
+    /// Activa o desactiva una ruta registrada.
+    /// </summary>
     [HttpPatch("{id}/state")]
     public async Task<IActionResult> UpdateState(string id, [FromBody] UpdateStateRequest request)
     {
@@ -30,6 +37,9 @@ public class ClientController(IRouteService routeService) : ControllerBase
         return Ok(message);
     }
 
+    /// <summary>
+    /// Elimina una ruta registrada.
+    /// </summary>
     [HttpDelete("remove/{id}")]
     public async Task<IActionResult> Remove(string id)
     {
@@ -40,6 +50,9 @@ public class ClientController(IRouteService routeService) : ControllerBase
         return Ok(message);
     }
 
+    /// <summary>
+    /// Vuelve a cargar en Caddy todas las rutas guardadas. Responde 500 si Caddy no las acepta.
+    /// </summary>
     [HttpPost("restore")]
     public async Task<IActionResult> Restore()
     {
@@ -50,10 +63,13 @@ public class ClientController(IRouteService routeService) : ControllerBase
         return Ok(new { Message = "Restore process completed.", Count = count });
     }
 
+    /// <summary>
+    /// Devuelve la versión del servicio y la de Caddy.
+    /// </summary>
     [HttpGet("version")]
     public async Task<IActionResult> GetClientVersion()
     {
-        var projectVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "Unknown";
+        var projectVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "Unknown";
         var caddyVersion = await routeService.GetCaddyVersion();
 
         return Ok(new

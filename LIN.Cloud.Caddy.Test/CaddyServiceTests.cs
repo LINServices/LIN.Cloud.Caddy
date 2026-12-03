@@ -1,9 +1,9 @@
-using LIN.Cloud.Caddy.Services.Implementations;
-using LIN.Cloud.Caddy.Services.Models;
+using System.Net;
+using LIN.Cloud.Caddy.Services.Dtos.Caddy;
+using LIN.Cloud.Caddy.Services.Services.Implementations;
 using Microsoft.Extensions.Configuration;
 using Moq;
 using Moq.Protected;
-using System.Net;
 
 namespace LIN.Cloud.Caddy.Test;
 
