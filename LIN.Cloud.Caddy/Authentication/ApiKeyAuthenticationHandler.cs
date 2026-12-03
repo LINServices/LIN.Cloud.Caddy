@@ -1,104 +1,44 @@
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using LIN.Cloud.Caddy.Persistence.Entities;
 using LIN.Cloud.Caddy.Persistence.Repositories;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
-using System.Security.Claims;
-using System.Text.Encodings.Web;
 
 namespace LIN.Cloud.Caddy.Authentication;
 
 /// <summary>
-/// Opciones para la autenticación basada en API Key.
+/// Valida la API Key contra la 'Master Key' estática o contra las claves registradas en la base de datos.
 /// </summary>
-public class ApiKeyAuthenticationOptions : AuthenticationSchemeOptions
+public class ApiKeyAuthenticationHandler(IOptionsMonitor<ApiKeyAuthenticationOptions> options, ILoggerFactory logger, UrlEncoder encoder, IApiKeyRepository apiKeyRepo) : AuthenticationHandler<ApiKeyAuthenticationOptions>(options, logger, encoder)
 {
-    /// <summary>
-    /// Esquema por defecto.
-    /// </summary>
-    public const string DefaultScheme = "ApiKey";
+    private const string ValidationUnavailableKey = "ApiKeyValidationUnavailable";
 
-    /// <summary>
-    /// Nombre del esquema.
-    /// </summary>
-    public string Scheme => DefaultScheme;
-
-    /// <summary>
-    /// Nombre del encabezado HTTP que contiene la API Key.
-    /// </summary>
-    public string HeaderName { get; set; } = "X-API-KEY";
-
-    /// <summary>
-    /// Master Key permitida (configurada en la aplicación).
-    /// </summary>
-    public string? ApiKey { get; set; }
-}
-
-/// <summary>
-/// Manejador de autenticación personalizado para validar solicitudes mediante API Key.
-/// </summary>
-/// <remarks>
-/// Valida la clave contra una 'Master Key' estática o contra las claves registradas en la base de datos.
-/// </remarks>
-public class ApiKeyAuthenticationHandler(IOptionsMonitor<ApiKeyAuthenticationOptions> options,
-    ILoggerFactory logger,
-    UrlEncoder encoder,
-    IApiKeyRepository apiKeyRepo) : AuthenticationHandler<ApiKeyAuthenticationOptions>(options, logger, encoder)
-{
-    /// <summary>
-    /// Procesa la autenticación de la solicitud actual.
-    /// </summary>
-    /// <returns>Resultado de la autenticación.</returns>
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        // 1. Intentar obtener el encabezado de la API Key.
         if (!Request.Headers.TryGetValue(Options.HeaderName, out var apiKeyHeaderValues))
-        {
             return AuthenticateResult.NoResult();
-        }
 
         var providedApiKey = apiKeyHeaderValues.FirstOrDefault();
-
-        // 2. Validar que la clave no esté vacía.
         if (string.IsNullOrWhiteSpace(providedApiKey))
-        {
             return AuthenticateResult.NoResult();
-        }
 
-        // 3. Verificar si es la 'Master Key' (Administrador).
         if (!string.IsNullOrEmpty(Options.ApiKey) && Options.ApiKey == providedApiKey)
         {
-            var claims = new[] {
-                new Claim(ClaimTypes.Name, "Master Administrator"),
-                new Claim(ClaimTypes.Role, "Admin"),
-                new Claim("auth_type", "master_key")
-            };
+            Claim[] masterClaims =
+            [
+                new(ClaimTypes.Name, "Master Administrator"),
+                new(ClaimTypes.Role, "Admin"),
+                new("auth_type", "master_key")
+            ];
 
-            var identity = new ClaimsIdentity(claims, Options.Scheme);
-            var principal = new ClaimsPrincipal(identity);
-            var ticket = new AuthenticationTicket(principal, Options.Scheme);
-
-            return AuthenticateResult.Success(ticket);
+            return AuthenticateResult.Success(CreateTicket(masterClaims));
         }
 
-        // 4. Validar contra la base de datos para claves regulares.
+        ApiKeyEntity? keyEntity;
         try
         {
-            var keyEntity = await apiKeyRepo.GetByKeyAsync(providedApiKey);
-
-            if (keyEntity != null && keyEntity.IsActive)
-            {
-                var claims = new[] {
-                    new Claim(ClaimTypes.Name, keyEntity.Description),
-                    new Claim(ClaimTypes.Role, "User"),
-                    new Claim("key_description", keyEntity.Description),
-                    new Claim("auth_type", "database_key")
-                };
-
-                var identity = new ClaimsIdentity(claims, Options.Scheme);
-                var principal = new ClaimsPrincipal(identity);
-                var ticket = new AuthenticationTicket(principal, Options.Scheme);
-
-                return AuthenticateResult.Success(ticket);
-            }
+            keyEntity = await apiKeyRepo.GetByKeyAsync(providedApiKey);
         }
         catch (Exception ex)
         {
@@ -107,24 +47,35 @@ public class ApiKeyAuthenticationHandler(IOptionsMonitor<ApiKeyAuthenticationOpt
             return AuthenticateResult.Fail("Error interno al validar la clave de seguridad.");
         }
 
-        return AuthenticateResult.Fail("Invalid or inactive API Key.");
+        if (keyEntity is not { IsActive: true })
+            return AuthenticateResult.Fail("Invalid or inactive API Key.");
+
+        Claim[] claims =
+        [
+            new(ClaimTypes.Name, keyEntity.Description),
+            new(ClaimTypes.Role, "User"),
+            new("key_description", keyEntity.Description),
+            new("auth_type", "database_key")
+        ];
+
+        return AuthenticateResult.Success(CreateTicket(claims));
     }
 
-    private const string ValidationUnavailableKey = "ApiKeyValidationUnavailable";
-
-    /// <summary>
-    /// Si la clave no se pudo validar porque la base de datos no respondió, se responde 503 (temporal)
-    /// en lugar de 401: así los clientes que reintentan (p. ej. el agente de telemetría) no descartan datos.
-    /// </summary>
+    // Si la clave no se pudo validar porque la base de datos no respondió, se responde 503 (temporal)
+    // en lugar de 401: así los clientes que reintentan (p. ej. el agente de telemetría) no descartan datos.
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
-        if (Context.Items.ContainsKey(ValidationUnavailableKey))
-        {
-            Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-            Response.Headers.RetryAfter = "30";
-            return Task.CompletedTask;
-        }
+        if (!Context.Items.ContainsKey(ValidationUnavailableKey))
+            return base.HandleChallengeAsync(properties);
 
-        return base.HandleChallengeAsync(properties);
+        Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        Response.Headers.RetryAfter = "30";
+        return Task.CompletedTask;
+    }
+
+    private AuthenticationTicket CreateTicket(Claim[] claims)
+    {
+        var identity = new ClaimsIdentity(claims, Options.Scheme);
+        return new AuthenticationTicket(new ClaimsPrincipal(identity), Options.Scheme);
     }
 }

@@ -1,6 +1,6 @@
-using LIN.Cloud.Caddy.Persistence.Models;
+using LIN.Cloud.Caddy.Persistence.Entities;
 using LIN.Cloud.Caddy.Persistence.Repositories;
-using LIN.Cloud.Caddy.Services.Implementations;
+using LIN.Cloud.Caddy.Services.Services.Implementations;
 using Moq;
 
 namespace LIN.Cloud.Caddy.Test;

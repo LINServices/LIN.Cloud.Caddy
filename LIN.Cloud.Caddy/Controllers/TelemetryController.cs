@@ -1,4 +1,4 @@
-using LIN.Cloud.Caddy.Services.Interfaces;
+using LIN.Cloud.Caddy.Services.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -8,6 +8,11 @@ namespace LIN.Cloud.Caddy.Controllers;
 /// Telemetría de Caddy por host: cantidad de solicitudes, códigos de estado y tiempos de respuesta.
 /// Todas las fechas son UTC; sin 'from'/'to' se usan las últimas 24 horas.
 /// </summary>
+/// <remarks>
+/// Los endpoints por host aceptan uno o varios hosts y los agregan como si fueran uno solo:
+/// GET api/telemetry/summary?host=app.com&amp;host=www.app.com (también host=app.com,www.app.com)
+/// GET api/telemetry/hosts/app.com,www.app.com (forma por ruta, compatible con la anterior)
+/// </remarks>
 [Authorize]
 [ApiController]
 [Route("api/[controller]")]
@@ -48,51 +53,59 @@ public class TelemetryController(ITelemetryService telemetryService, ILogger<Tel
         return Ok(await telemetryService.GetSummary(from, to));
     }
 
-    // Los endpoints siguientes aceptan uno o varios hosts y los agregan como si fueran uno solo:
-    //   GET api/telemetry/summary?host=app.com&host=www.app.com   (también host=app.com,www.app.com)
-    //   GET api/telemetry/hosts/app.com,www.app.com              (forma por ruta, compatible con la anterior)
-
     /// <summary>
-    /// Resumen de uno o varios hosts agrupados.
+    /// Resumen de uno o varios hosts agrupados. Responde 404 si no hay solicitudes en el rango.
     /// </summary>
     [HttpGet("summary")]
     public Task<IActionResult> GetGroup([FromQuery(Name = "host")] string[] hosts, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
-        => Summary(hosts, from, to);
+    {
+        return Summary(hosts, from, to);
+    }
 
     /// <summary>
-    /// Resumen de uno o varios hosts (separados por coma) agrupados.
+    /// Resumen de uno o varios hosts (separados por coma) agrupados. Responde 404 si no hay solicitudes en el rango.
     /// </summary>
     [HttpGet("hosts/{host}")]
     public Task<IActionResult> GetHost(string host, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
-        => Summary([host], from, to);
+    {
+        return Summary([host], from, to);
+    }
 
     /// <summary>
     /// Serie temporal de uno o varios hosts agrupados. interval: 1m, 5m, 15m, 1h (por defecto), 6h, 1d...
     /// </summary>
     [HttpGet("timeline")]
     public Task<IActionResult> GetGroupTimeline([FromQuery(Name = "host")] string[] hosts, [FromQuery] DateTime? from, [FromQuery] DateTime? to, [FromQuery] string? interval)
-        => Timeline(hosts, from, to, interval);
+    {
+        return Timeline(hosts, from, to, interval);
+    }
 
     /// <summary>
     /// Serie temporal de uno o varios hosts (separados por coma) agrupados.
     /// </summary>
     [HttpGet("hosts/{host}/timeline")]
     public Task<IActionResult> GetTimeline(string host, [FromQuery] DateTime? from, [FromQuery] DateTime? to, [FromQuery] string? interval)
-        => Timeline([host], from, to, interval);
+    {
+        return Timeline([host], from, to, interval);
+    }
 
     /// <summary>
     /// Respuestas por código de estado de uno o varios hosts agrupados.
     /// </summary>
     [HttpGet("status")]
     public Task<IActionResult> GetGroupStatus([FromQuery(Name = "host")] string[] hosts, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
-        => Status(hosts, from, to);
+    {
+        return Status(hosts, from, to);
+    }
 
     /// <summary>
     /// Respuestas por código de estado de uno o varios hosts (separados por coma) agrupados.
     /// </summary>
     [HttpGet("hosts/{host}/status")]
     public Task<IActionResult> GetStatus(string host, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
-        => Status([host], from, to);
+    {
+        return Status([host], from, to);
+    }
 
     private async Task<IActionResult> Summary(string[] hosts, DateTime? from, DateTime? to)
     {
