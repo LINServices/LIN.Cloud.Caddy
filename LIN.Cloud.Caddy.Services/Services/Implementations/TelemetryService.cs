@@ -9,12 +9,16 @@ using LIN.Cloud.Caddy.Services.Dtos;
 
 namespace LIN.Cloud.Caddy.Services.Services.Implementations;
 
-internal class TelemetryService(IRequestLogRepository repository) : ITelemetryService
+internal class TelemetryService(IRequestLogRepository repository, IGeoLocator geoLocator) : ITelemetryService
 {
     internal const int MaxHosts = 100;
     private const int MaxBuckets = 2000;
+    private const int DefaultTop = 100;
+    private const int MaxTop = 500;
+    private const int MaxSearchLength = 200;
 
     private static readonly TimeSpan DefaultRange = TimeSpan.FromHours(24);
+    private static readonly TimeSpan MaxRouteRange = TimeSpan.FromDays(31);
 
     // Rango aceptado para ts: evita desbordes al convertir y fechas absurdas.
     private static readonly DateTime MinTimestamp = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -26,6 +30,7 @@ internal class TelemetryService(IRequestLogRepository repository) : ITelemetrySe
     {
         var parsed = SplitEvents(payload).Select(Parse).ToList();
         var logs = parsed.OfType<RequestLogEntity>().ToList();
+        Locate(logs);
 
         var inserted = await repository.AddNewAsync(logs);
         return new IngestResult(parsed.Count, inserted, parsed.Count - logs.Count);
@@ -85,6 +90,68 @@ internal class TelemetryService(IRequestLogRepository repository) : ITelemetrySe
 
         var (start, end) = Range(from, to);
         return (true, string.Empty, await repository.GetStatusCountsAsync(normalizedHosts, start, end));
+    }
+
+    public async Task<(bool Success, string Message, List<RouteTelemetry> Data)> GetRoutes(IEnumerable<string> hosts, DateTime? from, DateTime? to, string? search, int? top)
+    {
+        var normalizedHosts = NormalizeHosts(hosts);
+        if (ValidateHosts(normalizedHosts) is { } error)
+            return (false, error, []);
+
+        // Un 'to' cercano a DateTime.MinValue haría desbordar la resta del rango por defecto.
+        if (to is not null && AsUtc(to.Value) < DateTime.MinValue + DefaultRange)
+            return (false, "'from' debe ser anterior a 'to'.", []);
+
+        var (start, end) = Range(from, to);
+        if (end <= start)
+            return (false, "'from' debe ser anterior a 'to'.", []);
+
+        if (end - start > MaxRouteRange)
+            return (false, "El rango no puede superar 31 días.", []);
+
+        var limit = top ?? DefaultTop;
+        if (limit is < 1 or > MaxTop)
+            return (false, "'top' debe estar entre 1 y 500.", []);
+
+        var filter = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        if (filter?.Length > MaxSearchLength)
+            return (false, "'search' admite como máximo 200 caracteres.", []);
+
+        return (true, string.Empty, await repository.GetRoutesAsync(normalizedHosts, start, end, filter, limit));
+    }
+
+    public async Task<(bool Success, string Message, List<CountryTelemetry> Data)> GetCountries(IEnumerable<string> hosts, DateTime? from, DateTime? to)
+    {
+        var normalizedHosts = NormalizeHosts(hosts);
+        if (ValidateHosts(normalizedHosts) is { } error)
+            return (false, error, []);
+
+        // Un 'to' cercano a DateTime.MinValue haría desbordar la resta del rango por defecto.
+        if (to is not null && AsUtc(to.Value) < DateTime.MinValue + DefaultRange)
+            return (false, "'from' debe ser anterior a 'to'.", []);
+
+        var (start, end) = Range(from, to);
+        if (end <= start)
+            return (false, "'from' debe ser anterior a 'to'.", []);
+
+        if (end - start > MaxRouteRange)
+            return (false, "El rango no puede superar 31 días.", []);
+
+        return (true, string.Empty, await repository.GetCountriesAsync(normalizedHosts, start, end));
+    }
+
+    public async Task<int> BackfillPaths(int batchSize, CancellationToken cancellationToken = default)
+    {
+        var pending = await repository.GetWithoutPathAsync(batchSize, cancellationToken);
+        if (pending.Count == 0)
+            return 0;
+
+        var updated = 0;
+        foreach (var route in pending.GroupBy(r => RoutePath.Normalize(r.Uri)))
+            updated += await repository.SetPathAsync(route.Key, [.. route.Select(r => r.Id)], cancellationToken);
+
+        // Si no se actualizó nada, devolver 0 evita que el llamador repita el mismo lote para siempre.
+        return updated > 0 ? pending.Count : 0;
     }
 
     public async Task<int> PurgeOld(int retentionDays, CancellationToken cancellationToken = default)
@@ -158,6 +225,25 @@ internal class TelemetryService(IRequestLogRepository repository) : ITelemetrySe
         return minutes is > 0 and <= 43200 ? minutes : null;
     }
 
+    // Asigna país, región y ciudad según RemoteIp. Cada IP distinta del lote se resuelve una sola vez.
+    // Sin base GeoIP (Locate devuelve null) las tres columnas quedan en null para que el relleno las procese después.
+    private void Locate(List<RequestLogEntity> logs)
+    {
+        var cache = new Dictionary<string, GeoLocation?>(StringComparer.Ordinal);
+        foreach (var log in logs)
+        {
+            if (!cache.TryGetValue(log.RemoteIp, out var geo))
+            {
+                geo = geoLocator.Locate(log.RemoteIp);
+                cache[log.RemoteIp] = geo;
+            }
+
+            log.Country = geo?.Country;
+            log.Region = geo?.Region;
+            log.City = geo?.City;
+        }
+    }
+
     // Admite NDJSON (una línea por evento, como lo escribe Caddy) o un arreglo JSON.
     private static IEnumerable<string> SplitEvents(string payload)
     {
@@ -207,6 +293,7 @@ internal class TelemetryService(IRequestLogRepository repository) : ITelemetrySe
             Host = Truncate(NormalizeHost(ReadString(request, "host")), 255),
             Method = Truncate(ReadString(request, "method"), 16),
             Uri = Truncate(ReadString(request, "uri"), 2048),
+            Path = RoutePath.Normalize(ReadString(request, "uri")),
             RemoteIp = Truncate(ReadString(request, "client_ip") is { Length: > 0 } client ? client : ReadString(request, "remote_ip"), 64),
             Status = root.TryGetProperty("status", out var status) && status.TryGetInt32(out var s) ? s : 0,
             // Un valor no finito (p. ej. 1e400) haría fallar el insert en SQL Server y bloquearía el lote.

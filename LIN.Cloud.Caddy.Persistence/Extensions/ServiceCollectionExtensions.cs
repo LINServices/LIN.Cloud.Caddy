@@ -59,6 +59,26 @@ BEGIN
     CREATE INDEX [IX_RequestLogs_Host_Timestamp] ON [RequestLogs] ([Host], [Timestamp]) INCLUDE ([Status], [DurationMs], [Size]);
 END";
 
+    // Ruta normalizada; nullable porque las filas existentes se rellenan en segundo plano.
+    private const string RequestLogsPathSchemaSql = @"
+IF COL_LENGTH(N'RequestLogs', N'Path') IS NULL
+    ALTER TABLE [RequestLogs] ADD [Path] nvarchar(512) NULL;";
+
+    // Va en una llamada aparte: el lote del índice no compila si la columna Path aún no existe.
+    private const string RequestLogsRouteIndexSql = @"
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_RequestLogs_Host_Timestamp_Route' AND object_id = OBJECT_ID(N'[RequestLogs]'))
+    CREATE INDEX [IX_RequestLogs_Host_Timestamp_Route] ON [RequestLogs] ([Host], [Timestamp]) INCLUDE ([Path], [Method], [Status], [DurationMs]);";
+
+    // Ubicación de la IP; nullable porque las filas existentes se rellenan en segundo plano.
+    private const string RequestLogsGeoSchemaSql = @"
+IF COL_LENGTH(N'RequestLogs', N'Country') IS NULL
+    ALTER TABLE [RequestLogs] ADD [Country] char(2) NULL, [Region] nvarchar(128) NULL, [City] nvarchar(128) NULL;";
+
+    // Va en una llamada aparte: el lote del índice no compila si la columna Country aún no existe.
+    private const string RequestLogsGeoIndexSql = @"
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_RequestLogs_Host_Timestamp_Geo' AND object_id = OBJECT_ID(N'[RequestLogs]'))
+    CREATE INDEX [IX_RequestLogs_Host_Timestamp_Geo] ON [RequestLogs] ([Host], [Timestamp]) INCLUDE ([Country]);";
+
     public static IServiceCollection AddPersistence(this IServiceCollection services, string connectionString)
     {
         services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
@@ -83,6 +103,10 @@ END";
         await context.Database.ExecuteSqlRawAsync(TcpRoutesSchemaSql);
         await context.Database.ExecuteSqlRawAsync(RoutesOwnerSchemaSql);
         await context.Database.ExecuteSqlRawAsync(RequestLogsSchemaSql);
+        await context.Database.ExecuteSqlRawAsync(RequestLogsPathSchemaSql);
+        await context.Database.ExecuteSqlRawAsync(RequestLogsRouteIndexSql);
+        await context.Database.ExecuteSqlRawAsync(RequestLogsGeoSchemaSql);
+        await context.Database.ExecuteSqlRawAsync(RequestLogsGeoIndexSql);
 
         if (!await apiKeyRepository.AnyAsync())
         {

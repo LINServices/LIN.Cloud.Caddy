@@ -21,4 +21,12 @@
     <ProjectReference Include="..\LIN.Cloud.Caddy.Services\LIN.Cloud.Caddy.Services.csproj" />
   </ItemGroup>
 
+  <ItemGroup Condition="Exists('..\geoip\GeoLite2-City.mmdb')">
+    <!-- Base GeoLite2 (geoip/ en la raíz del repo), actualizada cada sábado por el workflow GeoLite2-Update. Se copia a la
+         salida y al publish como geoip/GeoLite2-City.mmdb; GeoIp:CityDatabasePath la referencia con ruta relativa. -->
+    <None Include="..\geoip\GeoLite2-City.mmdb" Link="geoip\GeoLite2-City.mmdb" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\geoip\COPYRIGHT.txt" Link="geoip\COPYRIGHT.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\geoip\LICENSE.txt" Link="geoip\LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

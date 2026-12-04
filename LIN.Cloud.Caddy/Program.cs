@@ -15,12 +15,17 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 builder.Services.AddPersistence(connectionString);
 builder.Services.AddServices();
 builder.Services.AddHostedService<TelemetryRetentionService>();
+builder.Services.AddHostedService<RequestLogPathBackfillService>();
+builder.Services.AddHostedService<RequestLogGeoBackfillService>();
 
 var app = builder.Build();
 
 // Crea o actualiza el esquema y registra la API Key inicial si aún no hay ninguna
 var defaultKey = builder.Configuration["Authentication:DefaultApiKey"] ?? "default-pro-key-2025";
 await app.Services.InitializePersistence(defaultKey);
+
+// Abre la base GeoIP al arrancar para que una base ausente o dañada se avise en el log de inicio
+_ = app.Services.GetRequiredService<IGeoLocator>().IsAvailable;
 
 using (var scope = app.Services.CreateScope())
 {

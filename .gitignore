@@ -401,3 +401,8 @@ FodyWeavers.xsd
 /LIN.Stockify/wwwroot/css/Tailwind.css
 /LIN.Hangfire/appsettings.json
 /LIN.Cloud.Caddy/appsettings.json
+
+# Bases GeoIP: solo se versionan la de produccion y la de pruebas
+*.mmdb
+!geoip/GeoLite2-City.mmdb
+!LIN.Cloud.Caddy.Test/TestData/GeoIP2-City-Test.mmdb
