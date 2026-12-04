@@ -19,7 +19,7 @@ public class TcpController(ITcpRouteService tcpRouteService) : ControllerBase
     [HttpPost("register")]
     public async Task<IActionResult> Register([FromBody] TcpRegistrationRequest request)
     {
-        var (success, message) = await tcpRouteService.CreateRegistration(request.Id, request.ListenPort, request.Host, request.Port, request.Target, request.Protocol, request.TerminateTls, request.IsActive);
+        var (success, message) = await tcpRouteService.CreateRegistration(request.Id, request.ListenPort, request.Host, request.Port, request.Target, request.Protocol, request.TerminateTls, request.IsActive, request.ManagedCertificate);
         if (!success)
             return BadRequest(message);
 

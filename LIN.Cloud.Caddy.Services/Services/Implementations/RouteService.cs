@@ -4,7 +4,7 @@ using LIN.Cloud.Caddy.Services.Dtos.Caddy;
 
 namespace LIN.Cloud.Caddy.Services.Services.Implementations;
 
-internal class RouteService(IRouteRepository repository, ICaddyService caddyService) : IRouteService
+internal class RouteService(IRouteRepository repository, ICertificatePolicyRepository certificatePolicyRepository, ICaddyService caddyService) : IRouteService
 {
     // Código de error: el host ya tiene una ruta con otro dueño (o una tiene dueño y la otra no).
     public const string HostOwnedByOther = "host_owned_by_other";
@@ -136,9 +136,11 @@ internal class RouteService(IRouteRepository repository, ICaddyService caddyServ
     public async Task<(bool success, int count)> RestoreAll()
     {
         var entities = (await repository.GetAllAsync()).ToList();
+        var policies = await certificatePolicyRepository.GetAllAsync();
 
+        // Sin rutas no se hace /load, pero las políticas de certificados deben seguir aplicadas en Caddy.
         if (entities.Count == 0)
-            return (true, 0);
+            return (policies.Count == 0 || await caddyService.ApplyTlsAsync(policies), 0);
 
         var routes = entities
             .GroupBy(e => e.Host)
@@ -147,7 +149,7 @@ internal class RouteService(IRouteRepository repository, ICaddyService caddyServ
             .Select(g => MapToCaddyRoute(g.host, g.active))
             .ToList();
 
-        var success = await caddyService.LoadConfig(routes);
+        var success = await caddyService.LoadConfig(routes, policies);
 
         return (success, routes.Count);
     }

@@ -9,6 +9,7 @@ internal class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(
     public DbSet<TcpRouteEntity> TcpRoutes => Set<TcpRouteEntity>();
     public DbSet<ApiKeyEntity> ApiKeys => Set<ApiKeyEntity>();
     public DbSet<RequestLogEntity> RequestLogs => Set<RequestLogEntity>();
+    public DbSet<CertificatePolicyEntity> CertificatePolicies => Set<CertificatePolicyEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -19,6 +20,11 @@ internal class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(
         modelBuilder.Entity<TcpRouteEntity>()
             .HasIndex(r => new { r.ListenPort, r.Host })
             .IsUnique();
+
+        // Mismo esquema que CertificatePoliciesSchemaSql de ServiceCollectionExtensions (bases existentes).
+        var certificatePolicies = modelBuilder.Entity<CertificatePolicyEntity>();
+        certificatePolicies.Property(p => p.CreatedAt).HasDefaultValueSql("SYSUTCDATETIME()");
+        certificatePolicies.Property(p => p.UpdatedAt).HasDefaultValueSql("SYSUTCDATETIME()");
 
         // Mismo esquema que el script de ServiceCollectionExtensions (bases existentes): el Id es un hash
         // aleatorio, así que la tabla se agrupa por Timestamp (inserciones al final, sin page splits).

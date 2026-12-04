@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using LIN.Cloud.Caddy.Persistence.Entities;
+using LIN.Cloud.Caddy.Persistence.Enumerations;
 using LIN.Cloud.Caddy.Services.Dtos.Caddy;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -12,12 +15,15 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
     // Nombre del logger de accesos: Caddy lo publica como "http.log.access.<nombre>".
     private const string AccessLoggerName = "access";
 
+    // Caddy resuelve el placeholder con la variable de entorno del servicio: el token nunca se escribe en el código.
+    private const string CloudflareApiToken = "{env.CLOUDFLARE_API_TOKEN}";
+
     // Serializa las modificaciones de la configuración de Caddy: solo una a la vez.
     private static readonly SemaphoreSlim RoutesSemaphore = new(1, 1);
     private static readonly object AccessLogs = new { default_logger_name = AccessLoggerName };
 
     // Dominios que siempre gestiona Caddy.
-    private static readonly string[] BaseTlsHosts =
+    internal static readonly string[] BaseTlsHosts =
     [
         "linapps.xyz",
         "*.linapps.xyz",
@@ -34,6 +40,9 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
 
     private readonly string _caddyAdminBaseUrl = configuration["Caddy:AdminBaseUrl"] ?? "http://127.0.0.1:2019";
 
+    // CA ACME de las políticas adicionales (p. ej. staging de Let's Encrypt); vacío = CA por defecto de Caddy.
+    private readonly string? _acmeCa = string.IsNullOrWhiteSpace(configuration["Tls:AcmeCa"]) ? null : configuration["Tls:AcmeCa"]!.Trim();
+
     public async Task<bool> CreateRoute(CaddyRoute route)
     {
         return await WithRoutesLock(() => UpsertRoute(route));
@@ -44,16 +53,14 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         return await WithRoutesLock(() => RemoveRoute(host));
     }
 
-    public async Task<bool> LoadConfig(List<CaddyRoute> routes)
+    public async Task<bool> LoadConfig(List<CaddyRoute> routes, IReadOnlyList<CertificatePolicyEntity> policies)
     {
-        try
-        {
-            return await LoadFullConfig(routes);
-        }
-        catch
-        {
-            return false;
-        }
+        return await WithRoutesLock(() => LoadFullConfig(routes, policies));
+    }
+
+    public async Task<bool> ApplyTlsAsync(IReadOnlyList<CertificatePolicyEntity> policies)
+    {
+        return await WithRoutesLock(() => ReplaceTlsApp(policies));
     }
 
     // Es idempotente; sirve para nodos sin rutas, donde no se hace /load al arrancar.
@@ -161,15 +168,17 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         return patchResponse.IsSuccessStatusCode;
     }
 
-    private async Task<bool> LoadFullConfig(List<CaddyRoute> routes)
+    private async Task<bool> LoadFullConfig(List<CaddyRoute> routes, IReadOnlyList<CertificatePolicyEntity> policies)
     {
         var url = $"{_caddyAdminBaseUrl}/load";
 
         // /load reemplaza toda la configuración: se conserva el app layer4 (TCP) vigente.
         var layer4 = await GetLayer4Config();
-        var tlsHosts = BaseTlsHosts.Concat((await GetTlsHosts() ?? []).Except(BaseTlsHosts)).ToList();
 
-        var tls = BuildTlsApp(tlsHosts);
+        // Sin app tls legible se parte solo de la base: la política 0 se reconstruye igualmente.
+        var tlsHosts = WithBaseHosts(await GetPlatformHosts() ?? []);
+
+        var tls = BuildTlsApp(tlsHosts, policies, _acmeCa);
         var admin = new { listen = "0.0.0.0:2019" };
 
         var response = await httpClient.PostAsJsonAsync(url, new { admin, logging = BuildLogging(), apps = BuildApps(layer4, routes, tls, true) });
@@ -186,6 +195,32 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
             logger?.LogError("Caddy rechazó la configuración ({Status}): {Body}", (int)fallback.StatusCode, await fallback.Content.ReadAsStringAsync());
 
         return fallback.IsSuccessStatusCode;
+    }
+
+    // Reconstruye la app tls completa desde la política 0 vigente y las políticas indicadas.
+    private async Task<bool> ReplaceTlsApp(IReadOnlyList<CertificatePolicyEntity> policies)
+    {
+        var platformHosts = await GetPlatformHosts();
+        if (platformHosts is null)
+        {
+            logger?.LogError("No se pudieron leer los hosts de plataforma de Caddy; no se aplican las políticas de certificados.");
+            return false;
+        }
+
+        var url = $"{_caddyAdminBaseUrl}/config/apps/tls";
+        var tls = BuildTlsApp(WithBaseHosts(platformHosts), policies, _acmeCa);
+
+        var patch = await httpClient.PatchAsJsonAsync(url, tls);
+        if (patch.IsSuccessStatusCode)
+            return true;
+
+        // PATCH falla si la app tls aún no existe; PUT la crea.
+        var put = await httpClient.PutAsJsonAsync(url, tls);
+        if (put.IsSuccessStatusCode)
+            return true;
+
+        logger?.LogError("Caddy rechazó la app tls con {Count} políticas adicionales ({Status}): {Body}", policies.Count, (int)patch.StatusCode, await patch.Content.ReadAsStringAsync());
+        return false;
     }
 
     private async Task<bool> ConfigureAccessLogging()
@@ -222,7 +257,7 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         {
             // Sin app tls (Caddy sin LoadConfig previo): se crea con la base y los hosts pedidos.
             var all = BaseTlsHosts.Concat(needed).Distinct().ToList();
-            return await SetConfig($"{_caddyAdminBaseUrl}/config/apps/tls", BuildTlsApp(all));
+            return await SetConfig($"{_caddyAdminBaseUrl}/config/apps/tls", BuildTlsApp(all, []));
         }
 
         foreach (var host in needed.Where(h => !IsCovered(h, current)))
@@ -299,6 +334,32 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         }
         catch
         {
+            return null;
+        }
+    }
+
+    // Hosts de plataforma (subjects de la política 0) en la config viva: [] si Caddy aún no tiene app tls,
+    // null si no se pudo leer. Los subjects de las políticas adicionales nunca están en la política 0.
+    private async Task<List<string>?> GetPlatformHosts()
+    {
+        var response = await httpClient.GetAsync($"{_caddyAdminBaseUrl}/config/apps/tls");
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.BadRequest)
+            return [];
+
+        if (!response.IsSuccessStatusCode)
+            return null;
+
+        var body = await response.Content.ReadAsStringAsync();
+        if (body.Trim() is "" or "null")
+            return [];
+
+        try
+        {
+            return ReadPlatformHosts(JsonNode.Parse(body));
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            logger?.LogError(ex, "La app tls de Caddy no tiene el formato esperado.");
             return null;
         }
     }
@@ -445,51 +506,128 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         };
     }
 
-    private static object BuildTlsApp(List<string> hosts)
+    // Política 0 (plataforma, DNS-01 Cloudflare) primero y luego una por política persistida (D12).
+    // Un subject solo puede estar en una política: el de una política adicional sale de la 0 y, entre
+    // políticas, gana la primera. Las políticas sin subjects se omiten porque Caddy las trataría como comodín total.
+    internal static JsonObject BuildTlsApp(IEnumerable<string> platformHosts, IReadOnlyList<CertificatePolicyEntity> policies, string? acmeCa = null)
     {
-        return new
+        var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var additional = policies
+            .Select(p => (Policy: p, Subjects: ParseSubjects(p.SubjectsJson).Where(claimed.Add).ToList()))
+            .Where(e => e.Subjects.Count > 0)
+            .Select(e => BuildPolicy(e.Policy, e.Subjects, acmeCa))
+            .ToList();
+
+        var hosts = platformHosts
+            .Select(h => h.Trim().ToLowerInvariant())
+            .Where(h => h.Length > 0 && !claimed.Contains(h))
+            .Distinct()
+            .ToList();
+
+        JsonArray automationPolicies = [BuildPlatformPolicy(hosts), .. additional];
+
+        return new JsonObject
         {
-            certificates = new
-            {
-                automate = hosts
-            },
-            automation = new
-            {
-                policies = new[]
-                {
-                    new
-                    {
-                        subjects = hosts,
-                        issuers = new[]
-                        {
-                            new
-                            {
-                                module = "acme",
-                                challenges = new
-                                {
-                                    dns = new
-                                    {
-                                        provider = new
-                                        {
-                                            name = "cloudflare",
-                                            api_token = "yoq22AxVEAQVNT3y4Cdw145i_WZHLyvZvlXJ9CxD"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            ["certificates"] = new JsonObject { ["automate"] = ToJsonArray(hosts.Concat(claimed)) },
+            ["automation"] = new JsonObject { ["policies"] = automationPolicies }
         };
     }
 
-    private static bool IsCovered(string host, IEnumerable<string> managed)
+    internal static bool IsCovered(string host, IEnumerable<string> managed)
     {
         var dot = host.IndexOf('.');
         var wildcard = dot > 0 ? $"*{host[dot..]}" : null;
 
         return managed.Any(m => m.Equals(host, StringComparison.OrdinalIgnoreCase)
             || (wildcard is not null && m.Equals(wildcard, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static List<string> WithBaseHosts(IEnumerable<string> hosts)
+    {
+        return [.. BaseTlsHosts.Concat(hosts.Except(BaseTlsHosts))];
+    }
+
+    private static List<string> ReadPlatformHosts(JsonNode? tls)
+    {
+        var subjects = tls?["automation"]?["policies"] is JsonArray { Count: > 0 } policies
+            ? policies[0]?["subjects"]
+            : tls?["certificates"]?["automate"];
+
+        return subjects is JsonArray array ? [.. array.OfType<JsonValue>().Select(v => v.ToString())] : [];
+    }
+
+    internal static List<string> ParseSubjects(string subjectsJson)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(subjectsJson)?
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s.Trim().ToLowerInvariant())
+                .ToList() ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    private static JsonObject BuildPlatformPolicy(List<string> hosts)
+    {
+        return new JsonObject
+        {
+            ["subjects"] = ToJsonArray(hosts),
+            ["issuers"] = new JsonArray(new JsonObject
+            {
+                ["module"] = "acme",
+                ["challenges"] = new JsonObject { ["dns"] = BuildCloudflareDns() }
+            })
+        };
+    }
+
+    private static JsonObject BuildPolicy(CertificatePolicyEntity policy, List<string> subjects, string? acmeCa)
+    {
+        var issuer = new JsonObject { ["module"] = "acme" };
+        if (acmeCa is not null)
+            issuer["ca"] = acmeCa;
+
+        // Wildcard: solo DNS-01, delegado por CNAME a la zona de retos (override_domain).
+        if (policy.Kind == CertificatePolicyKind.Wildcard)
+            issuer["challenges"] = BuildDelegatedDnsChallenges(policy.ChallengeDomain);
+
+        return new JsonObject
+        {
+            ["subjects"] = ToJsonArray(subjects),
+            ["issuers"] = new JsonArray(issuer)
+        };
+    }
+
+    private static JsonObject BuildDelegatedDnsChallenges(string? challengeDomain)
+    {
+        var dns = BuildCloudflareDns();
+        dns["override_domain"] = challengeDomain;
+
+        return new JsonObject
+        {
+            ["http"] = new JsonObject { ["disabled"] = true },
+            ["tls-alpn"] = new JsonObject { ["disabled"] = true },
+            ["dns"] = dns
+        };
+    }
+
+    private static JsonObject BuildCloudflareDns()
+    {
+        return new JsonObject
+        {
+            ["provider"] = new JsonObject
+            {
+                ["name"] = "cloudflare",
+                ["api_token"] = CloudflareApiToken
+            }
+        };
+    }
+
+    private static JsonArray ToJsonArray(IEnumerable<string> values)
+    {
+        return [.. values.Select(v => (JsonNode?)JsonValue.Create(v))];
     }
 }

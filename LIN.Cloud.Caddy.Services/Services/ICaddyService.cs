@@ -1,3 +1,4 @@
+using LIN.Cloud.Caddy.Persistence.Entities;
 using LIN.Cloud.Caddy.Services.Dtos.Caddy;
 
 namespace LIN.Cloud.Caddy.Services.Services;
@@ -17,10 +18,12 @@ public interface ICaddyService
     Task<bool> DeleteRoute(string id);
 
     /// <summary>
-    /// Carga una configuración completa en Caddy (reemplazo atómico), conservando los servers TCP vigentes.
+    /// Carga una configuración completa en Caddy (reemplazo atómico) bajo el lock de rutas, conservando los servers TCP vigentes
+    /// y reconstruyendo la app tls con la política 0 vigente y las políticas indicadas.
     /// </summary>
     /// <param name="routes">Lista de rutas a incluir en la configuración.</param>
-    Task<bool> LoadConfig(List<CaddyRoute> routes);
+    /// <param name="policies">Políticas de certificados persistidas.</param>
+    Task<bool> LoadConfig(List<CaddyRoute> routes, IReadOnlyList<CertificatePolicyEntity> policies);
 
     /// <summary>
     /// Asegura el logging de accesos de Caddy (telemetría) sin modificar las rutas.
@@ -51,6 +54,12 @@ public interface ICaddyService
     /// </summary>
     /// <param name="hosts">Hosts que requieren certificado; los ya cubiertos por un comodín se omiten.</param>
     Task<bool> EnsureCertificateHosts(IEnumerable<string> hosts);
+
+    /// <summary>
+    /// Reconstruye la app tls (hosts de plataforma vigentes + políticas) y la aplica con PATCH /config/apps/tls bajo el lock de rutas.
+    /// </summary>
+    /// <param name="policies">Políticas de certificados persistidas.</param>
+    Task<bool> ApplyTlsAsync(IReadOnlyList<CertificatePolicyEntity> policies);
 
     /// <summary>
     /// Obtiene la versión actual de Caddy, o un texto descriptivo si no responde.

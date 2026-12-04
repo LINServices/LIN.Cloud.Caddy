@@ -90,7 +90,7 @@ public class CaddyServiceTests
             });
 
         // Acción
-        var result = await _caddyService.LoadConfig(routes);
+        var result = await _caddyService.LoadConfig(routes, []);
 
         // Verificación
         Assert.True(result);

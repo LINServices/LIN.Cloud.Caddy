@@ -10,14 +10,17 @@ namespace LIN.Cloud.Caddy.Test;
 public class RouteServiceTests
 {
     private readonly Mock<IRouteRepository> _repositoryMock;
+    private readonly Mock<ICertificatePolicyRepository> _policyRepositoryMock;
     private readonly Mock<ICaddyService> _caddyServiceMock;
     private readonly RouteService _routeService;
 
     public RouteServiceTests()
     {
         _repositoryMock = new Mock<IRouteRepository>();
+        _policyRepositoryMock = new Mock<ICertificatePolicyRepository>();
+        _policyRepositoryMock.Setup(r => r.GetAllAsync()).ReturnsAsync([]);
         _caddyServiceMock = new Mock<ICaddyService>();
-        _routeService = new RouteService(_repositoryMock.Object, _caddyServiceMock.Object);
+        _routeService = new RouteService(_repositoryMock.Object, _policyRepositoryMock.Object, _caddyServiceMock.Object);
     }
 
     [Fact]
@@ -115,7 +118,7 @@ public class RouteServiceTests
             new() { Id = "2", Host = "h2", Port = 2 }
         };
         _repositoryMock.Setup(r => r.GetAllAsync()).ReturnsAsync(entities);
-        _caddyServiceMock.Setup(c => c.LoadConfig(It.IsAny<List<CaddyRoute>>())).ReturnsAsync(true);
+        _caddyServiceMock.Setup(c => c.LoadConfig(It.IsAny<List<CaddyRoute>>(), It.IsAny<IReadOnlyList<CertificatePolicyEntity>>())).ReturnsAsync(true);
 
         // Acción
         var result = await _routeService.RestoreAll();
@@ -123,7 +126,7 @@ public class RouteServiceTests
         // Verificación
         Assert.True(result.success);
         Assert.Equal(2, result.count);
-        _caddyServiceMock.Verify(c => c.LoadConfig(It.Is<List<CaddyRoute>>(l => l.Count == 2)), Times.Once);
+        _caddyServiceMock.Verify(c => c.LoadConfig(It.Is<List<CaddyRoute>>(l => l.Count == 2), It.IsAny<IReadOnlyList<CertificatePolicyEntity>>()), Times.Once);
     }
     [Fact]
     public async Task GetCaddyVersion_CallsCaddyService()
@@ -288,5 +291,56 @@ public class RouteServiceTests
         _repositoryMock.Verify(r => r.SaveChangesAsync(), Times.Never);
         _caddyServiceMock.Verify(c => c.CreateRoute(It.IsAny<CaddyRoute>()), Times.Never);
         _caddyServiceMock.Verify(c => c.DeleteRoute(It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RestoreAll_WithPolicies_PassesPoliciesToLoadConfig()
+    {
+        // Preparación
+        _repositoryMock.Setup(r => r.GetAllAsync()).ReturnsAsync([new RouteEntity { Id = "1", Host = "h1", Port = 1 }]);
+        List<CertificatePolicyEntity> policies = [new() { Id = "ind_1", SubjectsJson = "[\"pg1.miapp.com\"]" }];
+        _policyRepositoryMock.Setup(r => r.GetAllAsync()).ReturnsAsync(policies);
+        _caddyServiceMock.Setup(c => c.LoadConfig(It.IsAny<List<CaddyRoute>>(), It.IsAny<IReadOnlyList<CertificatePolicyEntity>>())).ReturnsAsync(true);
+
+        // Acción
+        var result = await _routeService.RestoreAll();
+
+        // Verificación
+        Assert.True(result.success);
+        _caddyServiceMock.Verify(c => c.LoadConfig(It.IsAny<List<CaddyRoute>>(), policies), Times.Once);
+        _caddyServiceMock.Verify(c => c.ApplyTlsAsync(It.IsAny<IReadOnlyList<CertificatePolicyEntity>>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RestoreAll_NoRoutesWithPolicies_AppliesTls()
+    {
+        // Preparación
+        _repositoryMock.Setup(r => r.GetAllAsync()).ReturnsAsync([]);
+        List<CertificatePolicyEntity> policies = [new() { Id = "ind_1", SubjectsJson = "[\"pg1.miapp.com\"]" }];
+        _policyRepositoryMock.Setup(r => r.GetAllAsync()).ReturnsAsync(policies);
+        _caddyServiceMock.Setup(c => c.ApplyTlsAsync(policies)).ReturnsAsync(true);
+
+        // Acción
+        var result = await _routeService.RestoreAll();
+
+        // Verificación
+        Assert.True(result.success);
+        Assert.Equal(0, result.count);
+        _caddyServiceMock.Verify(c => c.ApplyTlsAsync(policies), Times.Once);
+        _caddyServiceMock.Verify(c => c.LoadConfig(It.IsAny<List<CaddyRoute>>(), It.IsAny<IReadOnlyList<CertificatePolicyEntity>>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RestoreAll_NoRoutesNoPolicies_DoesNotTouchCaddy()
+    {
+        // Preparación
+        _repositoryMock.Setup(r => r.GetAllAsync()).ReturnsAsync([]);
+
+        // Acción
+        var result = await _routeService.RestoreAll();
+
+        // Verificación
+        Assert.True(result.success);
+        _caddyServiceMock.Verify(c => c.ApplyTlsAsync(It.IsAny<IReadOnlyList<CertificatePolicyEntity>>()), Times.Never);
     }
 }
