@@ -9,7 +9,7 @@ internal class TcpRouteService(ITcpRouteRepository repository, ICaddyService cad
     // Puertos usados por Caddy (HTTP/HTTPS/Admin API) que no pueden publicarse como TCP.
     private static readonly int[] ReservedPorts = [80, 443, 2019];
 
-    public async Task<(bool success, string message)> CreateRegistration(string id, int listenPort, string host, int port, string target, string protocol, bool terminateTls = false, bool isActive = true)
+    public async Task<(bool success, string message)> CreateRegistration(string id, int listenPort, string host, int port, string target, string protocol, bool terminateTls = false, bool isActive = true, bool managedCertificate = false)
     {
         if (listenPort is < 1 or > 65535 || port is < 1 or > 65535)
             return (false, "Los puertos deben estar entre 1 y 65535.");
@@ -34,7 +34,8 @@ internal class TcpRouteService(ITcpRouteRepository repository, ICaddyService cad
             Port = port,
             Target = target,
             Protocol = protocol,
-            IsActive = isActive
+            IsActive = isActive,
+            ManagedCertificate = managedCertificate
         };
 
         string? conflict;
@@ -171,6 +172,7 @@ internal class TcpRouteService(ITcpRouteRepository repository, ICaddyService cad
         target.Target = source.Target;
         target.Protocol = source.Protocol;
         target.IsActive = source.IsActive;
+        target.ManagedCertificate = source.ManagedCertificate;
     }
 
     // MySQL no termina TLS en Caddy: el módulo caddy-l4-mysql enruta por SNI y deja el TLS de extremo a extremo,
@@ -180,9 +182,10 @@ internal class TcpRouteService(ITcpRouteRepository repository, ICaddyService cad
         return string.Equals(e.Protocol, "mysql", StringComparison.OrdinalIgnoreCase);
     }
 
+    // Las rutas con ManagedCertificate tienen su propia política (api/Certificates): su host nunca entra en la política 0 (D13).
     private static IEnumerable<string> TlsHosts(IEnumerable<TcpRouteEntity> entities)
     {
-        return entities.Where(e => e.TerminateTls && !IsMySql(e)).Select(e => e.Host);
+        return entities.Where(e => e.TerminateTls && !e.ManagedCertificate && !IsMySql(e)).Select(e => e.Host);
     }
 
     private static string ServerName(int listenPort)

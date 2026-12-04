@@ -15,7 +15,8 @@ public interface ITcpRouteService
     /// <param name="protocol">Etiqueta informativa (postgres, mongo, redis...).</param>
     /// <param name="terminateTls">true: Caddy termina el TLS con su certificado (requiere host); false: passthrough.</param>
     /// <param name="isActive">Indica si el servicio debe estar activo.</param>
-    Task<(bool success, string message)> CreateRegistration(string id, int listenPort, string host, int port, string target, string protocol, bool terminateTls = false, bool isActive = true);
+    /// <param name="managedCertificate">true: el certificado lo gestiona una política de api/Certificates y el host no entra en la política 0.</param>
+    Task<(bool success, string message)> CreateRegistration(string id, int listenPort, string host, int port, string target, string protocol, bool terminateTls = false, bool isActive = true, bool managedCertificate = false);
 
     /// <summary>
     /// Actualiza el estado activo/inactivo de un servicio TCP y sincroniza con Caddy.

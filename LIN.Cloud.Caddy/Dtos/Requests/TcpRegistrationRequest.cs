@@ -10,4 +10,6 @@ namespace LIN.Cloud.Caddy.Dtos.Requests;
 /// <param name="Host">Host (SNI) que enruta al servicio. Vacío = cualquier conexión en el puerto. Varios hosts pueden compartir puerto (el cliente debe usar TLS).</param>
 /// <param name="Protocol">Etiqueta informativa (postgres, mongo, redis...).</param>
 /// <param name="TerminateTls">true: Caddy termina el TLS con su propio certificado y reenvía en claro al destino (requiere Host). false: passthrough.</param>
-public record TcpRegistrationRequest(string Id, int ListenPort, int Port, string Target = "127.0.0.1", string Host = "", string Protocol = "tcp", bool TerminateTls = false, bool IsActive = true);
+/// <param name="IsActive">Indica si el servicio debe estar activo.</param>
+/// <param name="ManagedCertificate">true: el certificado del host lo gestiona una política de api/Certificates (no entra en la política 0 de plataforma).</param>
+public record TcpRegistrationRequest(string Id, int ListenPort, int Port, string Target = "127.0.0.1", string Host = "", string Protocol = "tcp", bool TerminateTls = false, bool IsActive = true, bool ManagedCertificate = false);

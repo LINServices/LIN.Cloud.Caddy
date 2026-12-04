@@ -11,6 +11,8 @@ public static class ServiceCollectionExtensions
         services.AddHttpClient<ICaddyService, CaddyService>();
         services.AddScoped<IRouteService, RouteService>();
         services.AddScoped<ITcpRouteService, TcpRouteService>();
+        services.AddScoped<ICertificatePolicyService, CertificatePolicyService>();
+        services.AddSingleton<ICertificateStorageReader, CertificateStorageReader>();
         services.AddScoped<IApiKeyService, ApiKeyService>();
         services.AddScoped<ITelemetryService, TelemetryService>();
         services.AddOptions<GeoIpOptions>().BindConfiguration("GeoIp");

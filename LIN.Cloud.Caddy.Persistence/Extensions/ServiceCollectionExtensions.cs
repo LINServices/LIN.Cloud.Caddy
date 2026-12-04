@@ -35,6 +35,27 @@ END
 IF COL_LENGTH(N'TcpRoutes', N'TerminateTls') IS NULL
     ALTER TABLE [TcpRoutes] ADD [TerminateTls] bit NOT NULL CONSTRAINT [DF_TcpRoutes_TerminateTls] DEFAULT 0;";
 
+    // Certificado gestionado por api/Certificates (D13); las rutas existentes quedan en false.
+    private const string TcpRoutesManagedCertificateSchemaSql = @"
+IF COL_LENGTH(N'TcpRoutes', N'ManagedCertificate') IS NULL
+    ALTER TABLE [TcpRoutes] ADD [ManagedCertificate] bit NOT NULL CONSTRAINT [DF_TcpRoutes_ManagedCertificate] DEFAULT 0;";
+
+    // Políticas de certificados adicionales a la de plataforma (D11).
+    private const string CertificatePoliciesSchemaSql = @"
+IF OBJECT_ID(N'[CertificatePolicies]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [CertificatePolicies] (
+        [Id]              nvarchar(100) NOT NULL,
+        [Kind]            int           NOT NULL,
+        [SubjectsJson]    nvarchar(max) NOT NULL,
+        [ChallengeDomain] nvarchar(253) NULL,
+        [Owner]           nvarchar(100) NULL,
+        [CreatedAt]       datetime2     NOT NULL CONSTRAINT [DF_CertificatePolicies_CreatedAt] DEFAULT SYSUTCDATETIME(),
+        [UpdatedAt]       datetime2     NOT NULL CONSTRAINT [DF_CertificatePolicies_UpdatedAt] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_CertificatePolicies] PRIMARY KEY ([Id])
+    );
+END";
+
     // Dueño lógico de la ruta (D17); nullable porque las rutas existentes no tienen dueño.
     private const string RoutesOwnerSchemaSql = @"
 IF COL_LENGTH(N'Routes', N'Owner') IS NULL
@@ -87,6 +108,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_RequestLogs_Host_Time
         services.AddScoped<ITcpRouteRepository, TcpRouteRepository>();
         services.AddScoped<IApiKeyRepository, ApiKeyRepository>();
         services.AddScoped<IRequestLogRepository, RequestLogRepository>();
+        services.AddScoped<ICertificatePolicyRepository, CertificatePolicyRepository>();
 
         return services;
     }
@@ -101,6 +123,8 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_RequestLogs_Host_Time
 
         // EnsureCreated no agrega tablas ni columnas nuevas a una base de datos existente.
         await context.Database.ExecuteSqlRawAsync(TcpRoutesSchemaSql);
+        await context.Database.ExecuteSqlRawAsync(TcpRoutesManagedCertificateSchemaSql);
+        await context.Database.ExecuteSqlRawAsync(CertificatePoliciesSchemaSql);
         await context.Database.ExecuteSqlRawAsync(RoutesOwnerSchemaSql);
         await context.Database.ExecuteSqlRawAsync(RequestLogsSchemaSql);
         await context.Database.ExecuteSqlRawAsync(RequestLogsPathSchemaSql);

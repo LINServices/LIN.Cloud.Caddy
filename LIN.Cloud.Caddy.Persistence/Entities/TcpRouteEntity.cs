@@ -32,4 +32,7 @@ public class TcpRouteEntity
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public bool IsActive { get; set; } = true;
+
+    // true = el certificado del host lo gestiona una política de api/Certificates; la ruta no entra en la política 0.
+    public bool ManagedCertificate { get; set; }
 }
