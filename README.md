@@ -81,6 +81,143 @@ Consultas (requieren `X-API-KEY`; fechas en UTC; sin `from`/`to` = últimas 24 h
 
 Los registros con más de `Telemetry:RetentionDays` días (por defecto 30) se eliminan automáticamente.
 
+### Solicitudes por ruta (`GET /api/Telemetry/routes`)
+
+Devuelve las solicitudes de uno o varios hosts **agrupados como uno solo**, desglosadas por **método y ruta**
+(`GET /a` y `POST /a` son filas distintas). Requiere `X-API-KEY` (cualquier rol); sin key o con una key inválida → `401`.
+
+Parámetros (query):
+
+| Parámetro | Obligatorio | Descripción |
+|-----------|-------------|-------------|
+| `host` | Sí | Se repite o se separa por comas (de 1 a 100). |
+| `from`, `to` | No | ISO 8601; sin zona se interpretan como UTC. Rango `[from, to)`. Sin ellos, últimas 24 h. Máximo 31 días. |
+| `search` | No | Texto que debe **contener** la ruta (máximo 200 caracteres). Sin comodines: `%`, `_` y `[` se buscan literalmente. En blanco = sin filtro. |
+| `top` | No | Cantidad máxima de rutas, de 1 a 500 (por defecto 100). |
+
+Respuesta `200`: lista JSON (camelCase) con `method`, `path`, `total`, `status4xx`, `status5xx`, `avgDurationMs`,
+`p95DurationMs` y `maxDurationMs`, ordenada por `total` descendente (y luego por `path` y `method`).
+Si no hubo solicitudes en el rango devuelve una lista vacía (`[]`). El `p95` es **aproximado** (`APPROX_PERCENTILE_CONT(0.95)`).
+
+Errores `400` (cuerpo en texto):
+
+- Sin `host` o más de 100 hosts: el mismo mensaje de validación de hosts que el resto de consultas.
+- `'from' debe ser anterior a 'to'.`
+- `El rango no puede superar 31 días.`
+- `'top' debe estar entre 1 y 500.`
+- `'search' admite como máximo 200 caracteres.`
+
+```bash
+curl -H "X-API-KEY: <key>" "http://proxy.linplatform.com/api/Telemetry/routes?host=tienda.linapps.xyz&from=2026-11-01T00:00:00Z&to=2026-11-15T00:00:00Z"
+```
+
+**Normalización de la ruta.** Cada solicitud guarda su ruta normalizada, calculada a partir del `uri` del access log:
+
+1. Se quitan la query string y el fragmento (desde el primer `?` o `#`). En blanco → `/`.
+2. En la forma absoluta (`http://` o `https://`) se descarta el esquema y el host; sin ruta → `/`.
+3. Se asegura la `/` inicial, se colapsan las barras repetidas y se quita la barra final.
+4. Se sustituye por `{id}` cada segmento que sea: solo dígitos; un GUID (formatos D, N, B, P); solo hexadecimal con 16 o más
+   caracteres; o de 32 o más caracteres `[A-Za-z0-9_-]` con al menos un dígito.
+5. Se conservan mayúsculas/minúsculas y el escapado `%xx`; el resultado se trunca a 512 caracteres.
+
+| `uri` | Ruta |
+|-------|------|
+| `/api/x?y=1` | `/api/x` |
+| `/users/123/orders/456` | `/users/{id}/orders/{id}` |
+| `/files/3f2504e0-4f89-11d3-9a0c-0305e82c3301` | `/files/{id}` |
+| `/blob/a1b2c3d4e5f60718` | `/blob/{id}` |
+| `/about/` | `/about` |
+| `//a//b` | `/a/b` |
+| `/v2/products` | `/v2/products` |
+| `/2024/report` | `/{id}/report` |
+| `https://x.com/a?b=1` | `/a` |
+| `/Docs/Intro#top` | `/Docs/Intro` |
+
+**Almacenamiento.** La ruta se guarda en la columna `RequestLogs.Path` (`nvarchar(512) NULL`), calculada al ingerir. Las consultas usan
+el índice `IX_RequestLogs_Host_Timestamp_Route` en `(Host, Timestamp) INCLUDE (Path, Method, Status, DurationMs)`; el índice
+`IX_RequestLogs_Host_Timestamp` se mantiene. Columna e índice se crean al arrancar con scripts idempotentes si la base ya existía.
+
+**Relleno de filas anteriores.** Al arrancar, un servicio en segundo plano calcula la ruta de las filas con `Path` NULL
+en lotes de 2000 filas, con una pausa de 200 ms entre lotes, y al terminar registra `Relleno de rutas terminado: N filas`.
+Es de una sola pasada e idempotente: si Caddy se reinicia a mitad, la siguiente arrancada continúa con las que falten.
+Mientras dura, las filas sin ruta no aparecen en `routes`.
+
+### Solicitudes por país (`GET /api/Telemetry/countries`)
+
+Devuelve las solicitudes de uno o varios hosts **agrupados como uno solo**, contadas por **país** (ISO 3166-1 alfa-2).
+Requiere `X-API-KEY` (cualquier rol); sin key o con una key inválida → `401`. Nunca devuelve IP, región ni ciudad.
+
+Parámetros (query):
+
+| Parámetro | Obligatorio | Descripción |
+|-----------|-------------|-------------|
+| `host` | Sí | Se repite o se separa por comas (de 1 a 100). |
+| `from`, `to` | No | ISO 8601; sin zona se interpretan como UTC. Rango `[from, to)`. Sin ellos, últimas 24 h; sin `from`, `to - 24 h`. Máximo 31 días. |
+
+Respuesta `200`: lista JSON (camelCase) con `country` y `total`, con **todos** los grupos, ordenada por `total` descendente
+(y luego por `country`). Si no hubo solicitudes en el rango devuelve una lista vacía (`[]`).
+
+| `country` | Significado |
+|-----------|-------------|
+| `"CO"`, `"US"`… | País de la IP del cliente, en mayúsculas. |
+| `"ZZ"` | Procesada pero **sin ubicación**: IP privada, loopback, inválida o que no está en la base GeoLite2. |
+| `null` | **Aún sin procesar**: filas anteriores que el relleno todavía no ha visto, o ingeridas mientras la base GeoIP no estaba disponible. |
+
+```json
+[
+  { "country": "CO", "total": 1234 },
+  { "country": "US", "total": 310 },
+  { "country": "ZZ", "total": 12 }
+]
+```
+
+Errores `400` (cuerpo en texto):
+
+- Sin `host` o más de 100 hosts: el mismo mensaje de validación de hosts que el resto de consultas.
+- `'from' debe ser anterior a 'to'.`
+- `El rango no puede superar 31 días.`
+
+```bash
+curl -H "X-API-KEY: …" "http://proxy.linplatform.com/api/Telemetry/countries?host=tienda.linapps.xyz&from=2026-11-01T00:00:00Z&to=2026-11-15T00:00:00Z"
+```
+
+**Geolocalización.** Al ingerir, cada solicitud se ubica por su IP (`client_ip`) con la base local GeoLite2-City de MaxMind,
+sin llamadas externas; en un mismo lote cada IP distinta se resuelve una sola vez. Se guardan `Country` (`char(2) NULL`),
+`Region` y `City` (`nvarchar(128) NULL`, en inglés) en `RequestLogs`, con la misma retención que el resto de la fila.
+Región y ciudad se guardan para más adelante y no se exponen. Las consultas usan el índice `IX_RequestLogs_Host_Timestamp_Geo`
+en `(Host, Timestamp) INCLUDE (Country)`; columnas e índice se crean al arrancar con scripts idempotentes si la base ya existía.
+
+**Base GeoLite2.** La base vive en la carpeta `geoip/` de la raíz del repo (`GeoLite2-City.mmdb`, `COPYRIGHT.txt` y `LICENSE.txt`),
+versionada en git. El csproj de la API la copia a la salida y al publish como `geoip/GeoLite2-City.mmdb`. La ruta se configura con:
+
+```json
+{
+  "GeoIp": {
+    "CityDatabasePath": "geoip/GeoLite2-City.mmdb"
+  }
+}
+```
+
+Es el valor por defecto; una ruta relativa se resuelve desde la carpeta del ejecutable. Al arrancar, la API abre la base y registra
+`Base GeoIP cargada: <ruta> (<fecha de compilación>)`. Si el archivo falta o está dañado registra la advertencia
+`No se pudo abrir la base GeoIP <ruta>; la geolocalización queda desactivada` y sigue funcionando: la ingesta guarda las tres
+columnas en `NULL` y `countries` devuelve esas filas como `country: null`.
+
+**Actualización.** El workflow `.github/workflows/GeoLite2-Update.yml` («GeoLite2 - Update database») corre cada sábado
+a las 08:00 UTC y también se puede lanzar a mano (`workflow_dispatch`). Descarga la base, verifica su SHA-256 y, si cambió,
+commitea la carpeta `geoip/` en `main` como `github-actions[bot]`. Necesita los secretos del repo `MAXMIND_ACCOUNT_ID` y
+`MAXMIND_LICENSE_KEY` (Settings → Secrets and variables → Actions). **No despliega**: la base nueva llega a Caddy con el siguiente
+despliegue manual (`publish.ps1`).
+
+**Relleno de filas anteriores.** Al arrancar, un servicio en segundo plano ubica las filas con `Country` NULL, las más recientes
+primero, en lotes de 2000 filas con una pausa de 200 ms entre lotes, y al terminar registra `Relleno de ubicación completado: N filas`.
+Si la base GeoIP no está disponible registra `Relleno de ubicación omitido: base GeoIP no disponible` y no hace nada; cuando la base
+vuelva, la siguiente arrancada procesa las pendientes. Es de una sola pasada e idempotente: si Caddy se reinicia a mitad, continúa
+con las que falten. Mientras dura, las filas pendientes aparecen como `country: null`.
+
+**Atribución.** Este producto incluye datos GeoLite2 creados por MaxMind, disponibles en [https://www.maxmind.com](https://www.maxmind.com).
+Su uso se rige por la licencia GeoLite2 (`geoip/LICENSE.txt`), que exige esta atribución y mantener la base actualizada.
+
 ## 🧪 Pruebas
 
 Para ejecutar las pruebas unitarias:

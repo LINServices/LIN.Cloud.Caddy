@@ -107,6 +107,26 @@ public class TelemetryController(ITelemetryService telemetryService, ILogger<Tel
         return Status([host], from, to);
     }
 
+    /// <summary>
+    /// Solicitudes del grupo de hosts agrupadas por método y ruta (top por cantidad).
+    /// </summary>
+    [HttpGet("routes")]
+    public async Task<IActionResult> GetGroupRoutes([FromQuery(Name = "host")] string[] hosts, [FromQuery] DateTime? from, [FromQuery] DateTime? to, [FromQuery] string? search, [FromQuery] int? top)
+    {
+        var (success, message, data) = await telemetryService.GetRoutes(hosts, from, to, search, top);
+        return success ? Ok(data) : BadRequest(message);
+    }
+
+    /// <summary>
+    /// Solicitudes del grupo de hosts agrupadas por país ("ZZ" sin ubicación; null aún sin procesar).
+    /// </summary>
+    [HttpGet("countries")]
+    public async Task<IActionResult> GetGroupCountries([FromQuery(Name = "host")] string[] hosts, [FromQuery] DateTime? from, [FromQuery] DateTime? to)
+    {
+        var (success, message, data) = await telemetryService.GetCountries(hosts, from, to);
+        return success ? Ok(data) : BadRequest(message);
+    }
+
     private async Task<IActionResult> Summary(string[] hosts, DateTime? from, DateTime? to)
     {
         var (success, message, data) = await telemetryService.GetHostSummary(hosts, from, to);

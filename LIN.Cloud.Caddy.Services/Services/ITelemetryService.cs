@@ -48,6 +48,31 @@ public interface ITelemetryService
     Task<(bool Success, string Message, List<StatusCount> Data)> GetStatusCounts(IEnumerable<string> hosts, DateTime? from, DateTime? to);
 
     /// <summary>
+    /// Obtiene las solicitudes de un grupo de hosts agrupadas por método y ruta, ordenadas por cantidad.
+    /// Message trae el error de validación cuando Success es false.
+    /// </summary>
+    /// <param name="hosts">Hosts del grupo; admite valores separados por comas.</param>
+    /// <param name="from">Inicio del rango.</param>
+    /// <param name="to">Fin del rango; como máximo 31 días después del inicio.</param>
+    /// <param name="search">Texto que debe contener la ruta; vacío o null para no filtrar.</param>
+    /// <param name="top">Máximo de rutas (1 a 500); por defecto 100.</param>
+    Task<(bool Success, string Message, List<RouteTelemetry> Data)> GetRoutes(IEnumerable<string> hosts, DateTime? from, DateTime? to, string? search, int? top);
+
+    /// <summary>
+    /// Obtiene las solicitudes de un grupo de hosts agrupadas por país (incluye "ZZ" sin ubicación y null pendientes), ordenadas por cantidad.
+    /// Message trae el error de validación cuando Success es false.
+    /// </summary>
+    /// <param name="hosts">Hosts del grupo; admite valores separados por comas.</param>
+    /// <param name="from">Inicio del rango.</param>
+    /// <param name="to">Fin del rango; como máximo 31 días después del inicio.</param>
+    Task<(bool Success, string Message, List<CountryTelemetry> Data)> GetCountries(IEnumerable<string> hosts, DateTime? from, DateTime? to);
+
+    /// <summary>
+    /// Calcula la ruta de un lote de filas antiguas. Devuelve cuántas filas se procesaron (0 = no queda nada).
+    /// </summary>
+    Task<int> BackfillPaths(int batchSize, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Elimina los registros más antiguos que la retención configurada.
     /// </summary>
     /// <param name="retentionDays">Días de retención.</param>

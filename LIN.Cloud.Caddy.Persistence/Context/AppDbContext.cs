@@ -27,5 +27,10 @@ internal class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(
         requestLogs.HasIndex(r => r.Timestamp).IsClustered();
         requestLogs.HasIndex(r => new { r.Host, r.Timestamp })
             .IncludeProperties(r => new { r.Status, r.DurationMs, r.Size });
+        requestLogs.HasIndex(r => new { r.Host, r.Timestamp }, "IX_RequestLogs_Host_Timestamp_Route")
+            .IncludeProperties(r => new { r.Path, r.Method, r.Status, r.DurationMs });
+        requestLogs.Property(r => r.Country).HasColumnType("char(2)").IsFixedLength();
+        requestLogs.HasIndex(r => new { r.Host, r.Timestamp }, "IX_RequestLogs_Host_Timestamp_Geo")
+            .IncludeProperties(r => r.Country);
     }
 }

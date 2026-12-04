@@ -13,6 +13,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ITcpRouteService, TcpRouteService>();
         services.AddScoped<IApiKeyService, ApiKeyService>();
         services.AddScoped<ITelemetryService, TelemetryService>();
+        services.AddOptions<GeoIpOptions>().BindConfiguration("GeoIp");
+        services.AddSingleton<IGeoLocator, GeoIpLocator>();
 
         return services;
     }

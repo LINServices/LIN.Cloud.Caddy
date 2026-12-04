@@ -1,0 +1,84 @@
+name: GeoLite2 - Update database
+
+# Descarga la base GeoLite2-City de MaxMind cada sábado y la versiona en geoip/ (repo privado).
+# Si la base cambió, el job hace su propio commit en main. No despliega: la base nueva llega a
+# Caddy con el siguiente publish.ps1 manual (el csproj la copia al publish).
+#
+# Secretos necesarios (Settings → Secrets and variables → Actions):
+#   MAXMIND_ACCOUNT_ID   → Account ID de MaxMind (numérico)
+#   MAXMIND_LICENSE_KEY  → License Key de MaxMind con acceso a GeoLite2
+
+on:
+  schedule:
+    # GitHub interpreta el cron en UTC: 08:00 UTC = sábado 3:00 a. m. en Colombia (UTC-5).
+    - cron: "0 8 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # commit de la base actualizada
+
+concurrency:
+  group: geolite2-update
+  cancel-in-progress: false
+
+env:
+  DB_PATH: "geoip"
+  EDITION: "GeoLite2-City"
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download GeoLite2-City
+        env:
+          MAXMIND_ACCOUNT_ID: ${{ secrets.MAXMIND_ACCOUNT_ID }}
+          MAXMIND_LICENSE_KEY: ${{ secrets.MAXMIND_LICENSE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MAXMIND_ACCOUNT_ID}" ] || [ -z "${MAXMIND_LICENSE_KEY}" ]; then
+            echo "::error::Faltan los secretos MAXMIND_ACCOUNT_ID / MAXMIND_LICENSE_KEY"
+            exit 1
+          fi
+
+          tmp="$(mktemp -d)"
+          curl --fail --silent --show-error --location \
+            --retry 3 --retry-delay 30 \
+            -u "${MAXMIND_ACCOUNT_ID}:${MAXMIND_LICENSE_KEY}" \
+            -o "${tmp}/db.tar.gz" \
+            "https://download.maxmind.com/geoip/databases/${EDITION}/download?suffix=tar.gz"
+
+          # Verifica la integridad con el SHA-256 que publica MaxMind.
+          curl --fail --silent --show-error --location \
+            -u "${MAXMIND_ACCOUNT_ID}:${MAXMIND_LICENSE_KEY}" \
+            -o "${tmp}/db.tar.gz.sha256" \
+            "https://download.maxmind.com/geoip/databases/${EDITION}/download?suffix=tar.gz.sha256"
+          expected="$(cut -d' ' -f1 "${tmp}/db.tar.gz.sha256")"
+          echo "${expected}  ${tmp}/db.tar.gz" | sha256sum --check --strict
+
+          tar -xzf "${tmp}/db.tar.gz" -C "${tmp}"
+          folder="$(find "${tmp}" -maxdepth 1 -type d -name "${EDITION}_*" | head -n 1)"
+          test -s "${folder}/${EDITION}.mmdb"
+
+          mkdir -p "${DB_PATH}"
+          cp "${folder}/${EDITION}.mmdb" "${DB_PATH}/${EDITION}.mmdb"
+          cp "${folder}/COPYRIGHT.txt" "${folder}/LICENSE.txt" "${DB_PATH}/"
+          echo "EDITION_DATE=${folder##*_}" >> "$GITHUB_ENV"
+
+      - name: Commit if changed
+        run: |
+          set -euo pipefail
+          git add "${DB_PATH}"
+          if git diff --cached --quiet; then
+            echo "La base no cambió; no hay nada que commitear."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(geoip): actualiza GeoLite2-City (${EDITION_DATE})"
+          git push origin HEAD:main

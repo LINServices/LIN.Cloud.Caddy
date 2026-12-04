@@ -27,6 +27,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="TestData\GeoIP2-City-Test.mmdb" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\LIN.Cloud.Caddy.Services\LIN.Cloud.Caddy.Services.csproj" />
     <ProjectReference Include="..\LIN.Cloud.Caddy.Persistence\LIN.Cloud.Caddy.Persistence.csproj" />
     <ProjectReference Include="..\LIN.Cloud.Caddy\LIN.Cloud.Caddy.csproj" />
