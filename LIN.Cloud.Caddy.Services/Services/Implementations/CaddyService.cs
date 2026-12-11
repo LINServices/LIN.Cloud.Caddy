@@ -15,8 +15,8 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
     // Nombre del logger de accesos: Caddy lo publica como "http.log.access.<nombre>".
     private const string AccessLoggerName = "access";
 
-    // Caddy resuelve el placeholder con la variable de entorno del servicio: el token nunca se escribe en el código.
-    private const string CloudflareApiToken = "{env.CLOUDFLARE_API_TOKEN}";
+    // Si no se configura "Cloudflare:ApiToken", Caddy resuelve el placeholder con su variable de entorno.
+    internal const string DefaultCloudflareApiToken = "{env.CLOUDFLARE_API_TOKEN}";
 
     // Serializa las modificaciones de la configuración de Caddy: solo una a la vez.
     private static readonly SemaphoreSlim RoutesSemaphore = new(1, 1);
@@ -37,6 +37,11 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         "*.valkey.linsites.qzz.io",
         "*.rabbitmq.linsites.qzz.io"
     ];
+
+    // Token de la API de Cloudflare para los retos DNS-01, leído desde la configuración (appsettings).
+    private readonly string _cloudflareApiToken = string.IsNullOrWhiteSpace(configuration["Cloudflare:ApiToken"])
+        ? DefaultCloudflareApiToken
+        : configuration["Cloudflare:ApiToken"]!.Trim();
 
     private readonly string _caddyAdminBaseUrl = configuration["Caddy:AdminBaseUrl"] ?? "http://127.0.0.1:2019";
 
@@ -178,7 +183,7 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         // Sin app tls legible se parte solo de la base: la política 0 se reconstruye igualmente.
         var tlsHosts = WithBaseHosts(await GetPlatformHosts() ?? []);
 
-        var tls = BuildTlsApp(tlsHosts, policies, _acmeCa);
+        var tls = BuildTlsApp(tlsHosts, policies, _acmeCa, _cloudflareApiToken);
         var admin = new { listen = "0.0.0.0:2019" };
 
         var response = await httpClient.PostAsJsonAsync(url, new { admin, logging = BuildLogging(), apps = BuildApps(layer4, routes, tls, true) });
@@ -208,7 +213,7 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         }
 
         var url = $"{_caddyAdminBaseUrl}/config/apps/tls";
-        var tls = BuildTlsApp(WithBaseHosts(platformHosts), policies, _acmeCa);
+        var tls = BuildTlsApp(WithBaseHosts(platformHosts), policies, _acmeCa, _cloudflareApiToken);
 
         var patch = await httpClient.PatchAsJsonAsync(url, tls);
         if (patch.IsSuccessStatusCode)
@@ -257,7 +262,7 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         {
             // Sin app tls (Caddy sin LoadConfig previo): se crea con la base y los hosts pedidos.
             var all = BaseTlsHosts.Concat(needed).Distinct().ToList();
-            return await SetConfig($"{_caddyAdminBaseUrl}/config/apps/tls", BuildTlsApp(all, []));
+            return await SetConfig($"{_caddyAdminBaseUrl}/config/apps/tls", BuildTlsApp(all, [], _acmeCa, _cloudflareApiToken));
         }
 
         foreach (var host in needed.Where(h => !IsCovered(h, current)))
@@ -509,13 +514,13 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
     // Política 0 (plataforma, DNS-01 Cloudflare) primero y luego una por política persistida (D12).
     // Un subject solo puede estar en una política: el de una política adicional sale de la 0 y, entre
     // políticas, gana la primera. Las políticas sin subjects se omiten porque Caddy las trataría como comodín total.
-    internal static JsonObject BuildTlsApp(IEnumerable<string> platformHosts, IReadOnlyList<CertificatePolicyEntity> policies, string? acmeCa = null)
+    internal static JsonObject BuildTlsApp(IEnumerable<string> platformHosts, IReadOnlyList<CertificatePolicyEntity> policies, string? acmeCa = null, string cloudflareApiToken = DefaultCloudflareApiToken)
     {
         var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var additional = policies
             .Select(p => (Policy: p, Subjects: ParseSubjects(p.SubjectsJson).Where(claimed.Add).ToList()))
             .Where(e => e.Subjects.Count > 0)
-            .Select(e => BuildPolicy(e.Policy, e.Subjects, acmeCa))
+            .Select(e => BuildPolicy(e.Policy, e.Subjects, acmeCa, cloudflareApiToken))
             .ToList();
 
         var hosts = platformHosts
@@ -524,7 +529,7 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
             .Distinct()
             .ToList();
 
-        JsonArray automationPolicies = [BuildPlatformPolicy(hosts), .. additional];
+        JsonArray automationPolicies = [BuildPlatformPolicy(hosts, cloudflareApiToken), .. additional];
 
         return new JsonObject
         {
@@ -571,7 +576,7 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         }
     }
 
-    private static JsonObject BuildPlatformPolicy(List<string> hosts)
+    private static JsonObject BuildPlatformPolicy(List<string> hosts, string cloudflareApiToken)
     {
         return new JsonObject
         {
@@ -579,12 +584,12 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
             ["issuers"] = new JsonArray(new JsonObject
             {
                 ["module"] = "acme",
-                ["challenges"] = new JsonObject { ["dns"] = BuildCloudflareDns() }
+                ["challenges"] = new JsonObject { ["dns"] = BuildCloudflareDns(cloudflareApiToken) }
             })
         };
     }
 
-    private static JsonObject BuildPolicy(CertificatePolicyEntity policy, List<string> subjects, string? acmeCa)
+    private static JsonObject BuildPolicy(CertificatePolicyEntity policy, List<string> subjects, string? acmeCa, string cloudflareApiToken)
     {
         var issuer = new JsonObject { ["module"] = "acme" };
         if (acmeCa is not null)
@@ -592,7 +597,7 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
 
         // Wildcard: solo DNS-01, delegado por CNAME a la zona de retos (override_domain).
         if (policy.Kind == CertificatePolicyKind.Wildcard)
-            issuer["challenges"] = BuildDelegatedDnsChallenges(policy.ChallengeDomain);
+            issuer["challenges"] = BuildDelegatedDnsChallenges(policy.ChallengeDomain, cloudflareApiToken);
 
         return new JsonObject
         {
@@ -601,9 +606,9 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         };
     }
 
-    private static JsonObject BuildDelegatedDnsChallenges(string? challengeDomain)
+    private static JsonObject BuildDelegatedDnsChallenges(string? challengeDomain, string cloudflareApiToken)
     {
-        var dns = BuildCloudflareDns();
+        var dns = BuildCloudflareDns(cloudflareApiToken);
         dns["override_domain"] = challengeDomain;
 
         return new JsonObject
@@ -614,14 +619,14 @@ internal class CaddyService(HttpClient httpClient, IConfiguration configuration,
         };
     }
 
-    private static JsonObject BuildCloudflareDns()
+    private static JsonObject BuildCloudflareDns(string cloudflareApiToken)
     {
         return new JsonObject
         {
             ["provider"] = new JsonObject
             {
                 ["name"] = "cloudflare",
-                ["api_token"] = CloudflareApiToken
+                ["api_token"] = cloudflareApiToken
             }
         };
     }
