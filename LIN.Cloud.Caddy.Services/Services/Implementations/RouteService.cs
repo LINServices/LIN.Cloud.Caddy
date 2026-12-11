@@ -114,21 +114,53 @@ internal class RouteService(IRouteRepository repository, ICertificatePolicyRepos
         return (true, "Estado actualizado con éxito.");
     }
 
+    // Baja idempotente: primero se republica el host sin la ruta (solo con las activas que quedan) y después se borra la
+    // fila. Si Caddy falla, la fila se conserva y Caddy sigue como estaba; si falla el borrado de la fila, se vuelve a
+    // publicar el host con la ruta para que base de datos y Caddy no diverjan. Una ruta inexistente cuenta como borrada.
     public async Task<(bool success, string message)> DeleteRegistration(string id)
     {
         var entity = await repository.GetByIdAsync(id);
         if (entity is null)
-            return (false, "Registro no encontrado.");
+            return (true, "Registro no encontrado; no había nada que eliminar.");
 
         var host = entity.Host;
+        var hostEntities = (await repository.GetAllByHostAsync(host)).ToList();
+        var remaining = hostEntities.Where(e => e.Id != id && e.IsActive).ToList();
 
-        await repository.DeleteAsync(id);
-        await repository.SaveChangesAsync();
+        bool caddySuccess;
+        try
+        {
+            caddySuccess = await SyncHost(host, remaining);
+        }
+        catch
+        {
+            caddySuccess = false;
+        }
 
-        var remaining = (await repository.GetAllByHostAsync(host)).ToList();
+        if (!caddySuccess)
+            return (false, "Falló la actualización en Caddy; el registro se conserva.");
 
-        if (!await SyncHost(host, remaining))
-            return (false, "Se eliminó de la base de datos, pero Caddy reportó un error o la ruta no existía en Caddy.");
+        try
+        {
+            await repository.DeleteAsync(id);
+            await repository.SaveChangesAsync();
+        }
+        catch (Exception ex)
+        {
+            // Caddy ya no publica la ruta pero la fila sigue: se republica el host tal como estaba.
+            var active = hostEntities.Where(e => e.IsActive).ToList();
+
+            try
+            {
+                await SyncHost(host, active);
+            }
+            catch
+            {
+                // RestoreAll lo dejará coherente con la base de datos.
+            }
+
+            return (false, $"Error al eliminar de la base de datos: {ex.Message}");
+        }
 
         return (true, "Eliminación exitosa.");
     }
@@ -232,6 +264,12 @@ internal class RouteService(IRouteRepository repository, ICertificatePolicyRepos
 
     private static CaddyRoute MapToCaddyRoute(string host, IEnumerable<RouteEntity> entities)
     {
+        var upstreams = entities
+            .Select(e => $"{e.Target}:{e.Port}")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(dial => new CaddyUpstream { Dial = dial })
+            .ToList();
+
         return new CaddyRoute
         {
             Id = host,
@@ -254,7 +292,12 @@ internal class RouteService(IRouteRepository repository, ICertificatePolicyRepos
                 new()
                 {
                     Handler = "reverse_proxy",
-                    Upstreams = entities.Select(e => new CaddyUpstream { Dial = $"{e.Target}:{e.Port}" }).ToList(),
+                    Upstreams = upstreams,
+                    // Un fallo de conexión se reintenta (en otro upstream si lo hay) en lugar de devolver 502 al instante.
+                    LoadBalancing = new CaddyLoadBalancing { TryDuration = "5s", TryInterval = "250ms" },
+                    // Con varios upstreams, el que no acepta conexiones sale unos segundos de la rotación. Con uno solo no
+                    // se activa: marcarlo caído dejaría el host sin upstream durante fail_duration.
+                    HealthChecks = upstreams.Count > 1 ? new CaddyHealthChecks { Passive = new CaddyPassiveHealthChecks() } : null,
                     Headers = new CaddyHeaders
                     {
                         Request = new CaddyHeaderAction { Delete = ["Via"] },

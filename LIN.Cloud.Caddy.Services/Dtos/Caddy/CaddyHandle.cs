@@ -15,6 +15,14 @@ public class CaddyHandle
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<CaddyUpstream>? Upstreams { get; set; }
 
+    [JsonPropertyName("load_balancing")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CaddyLoadBalancing? LoadBalancing { get; set; }
+
+    [JsonPropertyName("health_checks")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CaddyHealthChecks? HealthChecks { get; set; }
+
     [JsonPropertyName("headers")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CaddyHeaders? Headers { get; set; }
