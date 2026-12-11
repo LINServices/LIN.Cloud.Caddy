@@ -22,7 +22,8 @@ public interface IRouteService
     Task<(bool success, string message)> UpdateState(string id, bool isActive);
 
     /// <summary>
-    /// Elimina un registro de ruta de la base de datos y de Caddy.
+    /// Elimina un registro de ruta de Caddy y de la base de datos. Idempotente: un registro inexistente responde éxito.
+    /// Si Caddy falla, el registro se conserva.
     /// </summary>
     /// <param name="id">ID del registro a eliminar.</param>
     Task<(bool success, string message)> DeleteRegistration(string id);
