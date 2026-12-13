@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using LIN.Cloud.Caddy.Services.Dtos.Caddy;
 using LIN.Cloud.Caddy.Services.Services.Implementations;
 using Microsoft.Extensions.Configuration;
@@ -36,9 +36,11 @@ public class CaddyServiceTests
                 ItExpr.IsAny<HttpRequestMessage>(),
                 ItExpr.IsAny<CancellationToken>()
             )
-            .ReturnsAsync(new HttpResponseMessage
+            // GET de las rutas vigentes devuelve una lista vacía; el PATCH posterior responde 200.
+            .ReturnsAsync(() => new HttpResponseMessage
             {
-                StatusCode = HttpStatusCode.OK
+                StatusCode = HttpStatusCode.OK,
+                Content = new StringContent("[]")
             });
 
         // Acción
@@ -60,9 +62,11 @@ public class CaddyServiceTests
                 ItExpr.IsAny<HttpRequestMessage>(),
                 ItExpr.IsAny<CancellationToken>()
             )
-            .ReturnsAsync(new HttpResponseMessage
+            // GET de las rutas vigentes devuelve una lista vacía; el PATCH posterior responde 200.
+            .ReturnsAsync(() => new HttpResponseMessage
             {
-                StatusCode = HttpStatusCode.OK
+                StatusCode = HttpStatusCode.OK,
+                Content = new StringContent("[]")
             });
 
         // Acción

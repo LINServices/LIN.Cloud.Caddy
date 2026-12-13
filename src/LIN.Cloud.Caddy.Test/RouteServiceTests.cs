@@ -95,7 +95,11 @@ public class RouteServiceTests
     {
         // Preparación
         var id = "test-id";
-        _caddyServiceMock.Setup(c => c.DeleteRoute(id)).ReturnsAsync(true);
+        var host = "test.domain.com";
+        var entity = new RouteEntity { Id = id, Host = host, IsActive = true };
+        _repositoryMock.Setup(r => r.GetByIdAsync(id)).ReturnsAsync(entity);
+        _repositoryMock.Setup(r => r.GetAllByHostAsync(host)).ReturnsAsync([entity]);
+        _caddyServiceMock.Setup(c => c.DeleteRoute(host)).ReturnsAsync(true);
         _repositoryMock.Setup(r => r.DeleteAsync(id)).Returns(Task.CompletedTask);
         _repositoryMock.Setup(r => r.SaveChangesAsync()).Returns(Task.CompletedTask);
 
@@ -104,7 +108,8 @@ public class RouteServiceTests
 
         // Verificación
         Assert.True(result.success);
-        _caddyServiceMock.Verify(c => c.DeleteRoute(id), Times.Once);
+        // Era la única ruta activa del host: se retira el host completo de Caddy.
+        _caddyServiceMock.Verify(c => c.DeleteRoute(host), Times.Once);
         _repositoryMock.Verify(r => r.DeleteAsync(id), Times.Once);
     }
 
