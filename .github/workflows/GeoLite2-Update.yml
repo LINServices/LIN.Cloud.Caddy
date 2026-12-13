@@ -2,7 +2,8 @@ name: GeoLite2 - Update database
 
 # Descarga la base GeoLite2-City de MaxMind cada sábado y la versiona en geoip/ (repo privado).
 # Si la base cambió, el job hace su propio commit en main. No despliega: la base nueva llega a
-# Caddy con el siguiente publish.ps1 manual (el csproj la copia al publish).
+# Caddy con el siguiente run de Deploy.yml (el csproj la copia al publish). El commit con
+# GITHUB_TOKEN no dispara Deploy.yml; ejecútalo a mano si quieres la base nueva de inmediato.
 #
 # Secretos necesarios (Settings → Secrets and variables → Actions):
 #   MAXMIND_ACCOUNT_ID   → Account ID de MaxMind (numérico)

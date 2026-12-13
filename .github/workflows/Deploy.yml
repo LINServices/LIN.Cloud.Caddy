@@ -1,0 +1,83 @@
+name: Deploy - API
+
+# Reemplaza publish.ps1: compila, prueba, publica linux-x64 (framework-dependent) y copia la salida
+# a /var/www/api/publish en el servidor (el WorkingDirectory del servicio lin-cloud-caddy de dotnet.sh),
+# luego reinicia el servicio.
+#
+# Secretos necesarios (Settings → Secrets and variables → Actions):
+#   DEPLOY_HOST         → host del servidor (datalake1.linplatform.com)
+#   DEPLOY_SSH_KEY      → llave privada SSH autorizada para root en el servidor
+#   DEPLOY_KNOWN_HOSTS  → salida de `ssh-keyscan <host>` (fija la huella del servidor)
+#
+# Nota: los commits del workflow GeoLite2-Update usan GITHUB_TOKEN y no disparan este workflow;
+# para llevar una base GeoIP nueva al servidor, ejecútalo a mano (workflow_dispatch).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "geoip/**"
+      - "LIN.Cloud.Caddy.slnx"
+      - ".github/workflows/Deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+env:
+  DEPLOY_USER: "root"
+  DEPLOY_DIR: "/var/www/api/publish"
+  SERVICE_NAME: "lin-cloud-caddy"
+  PROJECT: "src/LIN.Cloud.Caddy/LIN.Cloud.Caddy.csproj"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Test
+        run: dotnet test LIN.Cloud.Caddy.slnx -c Release
+
+      - name: Publish
+        run: dotnet publish "${PROJECT}" -c Release -r linux-x64 --self-contained false -o ./publish
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DEPLOY_SSH_KEY}" ] || [ -z "${DEPLOY_KNOWN_HOSTS}" ]; then
+            echo "::error::Faltan los secretos DEPLOY_SSH_KEY / DEPLOY_KNOWN_HOSTS"
+            exit 1
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "${DEPLOY_KNOWN_HOSTS}" > ~/.ssh/known_hosts
+
+      - name: Upload and restart
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          set -euo pipefail
+          target="${DEPLOY_USER}@${DEPLOY_HOST}"
+          ssh_opts=(-i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes -o BatchMode=yes)
+
+          # Copia el contenido de ./publish sobre DEPLOY_DIR (no borra archivos que solo existan en el servidor).
+          tar -C publish -czf - . | ssh "${ssh_opts[@]}" "${target}" "mkdir -p '${DEPLOY_DIR}' && tar -xzf - -C '${DEPLOY_DIR}'"
+
+          ssh "${ssh_opts[@]}" "${target}" "systemctl restart '${SERVICE_NAME}' && sleep 3 && systemctl is-active '${SERVICE_NAME}'"

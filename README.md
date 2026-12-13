@@ -12,7 +12,7 @@ Controlador inteligente para Caddy Server con persistencia en base de datos. Est
 
 ## 🛠️ Arquitectura
 
-La solución está dividida en cuatro componentes principales:
+La solución está dividida en cuatro componentes principales, ubicados en la carpeta `src/`:
 
 - **`LIN.Cloud.Caddy`**: Capa de API Web y controladores.
 - **`LIN.Cloud.Caddy.Persistence`**: Capa de acceso a datos (DbContext, Repositorios).
