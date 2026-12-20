@@ -64,4 +64,63 @@ public class TcpRouteServiceTests
         Assert.True(Assert.Single(_rows).ManagedCertificate);
         Assert.Empty(_certificateHosts);
     }
+
+    [Fact]
+    public async Task SyncPort_SqlServer_TlsHandlerWithTdsAlpnThenProxyV2()
+    {
+        // Preparación
+        CaddyTcpServer? server = null;
+        _caddyServiceMock.Setup(c => c.UpsertTcpServer("tcp-1433", It.IsAny<CaddyTcpServer>())).Callback((string _, CaddyTcpServer s) => server = s).ReturnsAsync(true);
+
+        // Acción
+        var (success, _) = await _service.CreateRegistration("db_7", 1433, "ventas.sqlserver.linsites.qzz.io", 31433, "10.0.0.7", "sqlserver", terminateTls: true);
+
+        // Verificación
+        Assert.True(success);
+        Assert.NotNull(server);
+        Assert.Equal([":1433"], server!.Listen);
+        var handlers = Assert.Single(server.Routes).Handle;
+        Assert.Equal(2, handlers.Count);
+        Assert.Equal("tls", handlers[0].Handler);
+        Assert.Equal(["tds/8.0"], Assert.Single(handlers[0].ConnectionPolicies!).Alpn);
+        Assert.Equal("proxy", handlers[1].Handler);
+        Assert.Equal("v2", handlers[1].ProxyProtocol);
+        Assert.Equal(["10.0.0.7:31433"], Assert.Single(handlers[1].Upstreams!).Dial);
+        Assert.Equal(["ventas.sqlserver.linsites.qzz.io"], _certificateHosts);
+    }
+
+    [Fact]
+    public async Task SyncPort_Postgres_KeepsPostgresqlAlpn()
+    {
+        // Preparación
+        CaddyTcpServer? server = null;
+        _caddyServiceMock.Setup(c => c.UpsertTcpServer("tcp-5432", It.IsAny<CaddyTcpServer>())).Callback((string _, CaddyTcpServer s) => server = s).ReturnsAsync(true);
+
+        // Acción
+        await _service.CreateRegistration("db_1", 5432, "db1.postgres.linsites.qzz.io", 5432, "10.0.0.5", "postgres", terminateTls: true);
+
+        // Verificación
+        var handlers = Assert.Single(server!.Routes).Handle;
+        Assert.Equal("tls", handlers[0].Handler);
+        Assert.Equal(["postgresql"], Assert.Single(handlers[0].ConnectionPolicies!).Alpn);
+    }
+
+    [Fact]
+    public async Task SyncPort_MySql_NoTlsHandler()
+    {
+        // Preparación
+        CaddyTcpServer? server = null;
+        _caddyServiceMock.Setup(c => c.UpsertTcpServer("tcp-3306", It.IsAny<CaddyTcpServer>())).Callback((string _, CaddyTcpServer s) => server = s).ReturnsAsync(true);
+
+        // Acción
+        await _service.CreateRegistration("db_2", 3306, "db2.mysql.linsites.qzz.io", 3306, "10.0.0.6", "mysql", terminateTls: true);
+
+        // Verificación
+        // La ruta 0 es mysql_greet (sin matcher); la ruta del host es la siguiente.
+        Assert.Equal(2, server!.Routes.Count);
+        Assert.Equal("mysql_greet", Assert.Single(server.Routes[0].Handle).Handler);
+        var handlers = server.Routes[1].Handle;
+        Assert.DoesNotContain(handlers, h => h.Handler == "tls");
+        Assert.Equal("mysql_proxy", Assert.Single(handlers).Handler);
+    }
 }

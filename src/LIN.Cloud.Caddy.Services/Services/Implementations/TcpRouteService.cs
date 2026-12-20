@@ -222,6 +222,10 @@ internal class TcpRouteService(ITcpRouteRepository repository, ICaddyService cad
         if (string.Equals(e.Protocol, "postgres", StringComparison.OrdinalIgnoreCase))
             tls.ConnectionPolicies = [new CaddyTcpConnectionPolicy { Alpn = ["postgresql"] }];
 
+        // SQL Server con Encrypt=Strict (TDS 8.0) exige ALPN "tds/8.0"; sin él el cliente recibe la alerta TLS 120.
+        else if (string.Equals(e.Protocol, "sqlserver", StringComparison.OrdinalIgnoreCase))
+            tls.ConnectionPolicies = [new CaddyTcpConnectionPolicy { Alpn = ["tds/8.0"] }];
+
         return tls;
     }
 
