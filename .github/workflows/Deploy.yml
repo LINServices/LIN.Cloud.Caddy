@@ -33,7 +33,7 @@ env:
   DEPLOY_USER: "root"
   DEPLOY_DIR: "/var/www/api/publish"
   SERVICE_NAME: "lin-cloud-caddy"
-  PROJECT: "src/LIN.Cloud.Caddy/LIN.Cloud.Caddy.csproj"
+  PROJECT: "src/LIN.Cloud.Caddy.Presentation/LIN.Cloud.Caddy.Presentation.csproj"
 
 jobs:
   deploy:

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
@@ -18,6 +18,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\LIN.Cloud.Caddy.Extensions\LIN.Cloud.Caddy.Extensions.csproj" />
+    <ProjectReference Include="..\LIN.Cloud.Caddy.Models\LIN.Cloud.Caddy.Models.csproj" />
     <ProjectReference Include="..\LIN.Cloud.Caddy.Persistence\LIN.Cloud.Caddy.Persistence.csproj" />
   </ItemGroup>
 

@@ -1,9 +1,12 @@
-using LIN.Cloud.Caddy.Persistence.Entities;
+using LIN.Cloud.Caddy.Models.Entities;
 
 namespace LIN.Cloud.Caddy.Persistence.Repositories;
 
 public interface ICertificatePolicyRepository
 {
+    /// <summary>
+    /// Obtiene todas las políticas de certificados, ordenadas por identificador.
+    /// </summary>
     Task<IReadOnlyList<CertificatePolicyEntity>> GetAllAsync();
 
     /// <summary>
@@ -21,5 +24,8 @@ public interface ICertificatePolicyRepository
     /// </summary>
     Task DeleteAsync(string id);
 
+    /// <summary>
+    /// Persiste los cambios pendientes del contexto.
+    /// </summary>
     Task SaveChangesAsync();
 }

@@ -401,6 +401,7 @@ FodyWeavers.xsd
 /LIN.Stockify/wwwroot/css/Tailwind.css
 /LIN.Hangfire/appsettings.json
 /src/LIN.Cloud.Caddy/appsettings.json
+/src/LIN.Cloud.Caddy.Presentation/appsettings.json
 
 # Bases GeoIP: solo se versionan la de produccion y la de pruebas
 *.mmdb

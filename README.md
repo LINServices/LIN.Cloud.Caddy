@@ -12,9 +12,11 @@ Controlador inteligente para Caddy Server con persistencia en base de datos. Est
 
 ## 🛠️ Arquitectura
 
-La solución está dividida en cuatro componentes principales, ubicados en la carpeta `src/`:
+La solución está dividida en seis componentes principales, ubicados en la carpeta `src/`:
 
-- **`LIN.Cloud.Caddy`**: Capa de API Web y controladores.
+- **`LIN.Cloud.Caddy.Presentation`**: Capa de API Web y controladores (publica `LIN.Cloud.Caddy.dll`).
+- **`LIN.Cloud.Caddy.Extensions`**: Métodos de extensión compartidos entre capas.
+- **`LIN.Cloud.Caddy.Models`**: Entidades, DTOs, enums y `Result<T>`, compartidos por el resto de proyectos.
 - **`LIN.Cloud.Caddy.Persistence`**: Capa de acceso a datos (DbContext, Repositorios).
 - **`LIN.Cloud.Caddy.Services`**: Lógica de negocio e integración directa con la API de Caddy.
 - **`LIN.Cloud.Caddy.Test`**: Suite de pruebas unitarias para garantizar la estabilidad.
@@ -102,10 +104,10 @@ Si no hubo solicitudes en el rango devuelve una lista vacía (`[]`). El `p95` es
 Errores `400` (cuerpo en texto):
 
 - Sin `host` o más de 100 hosts: el mismo mensaje de validación de hosts que el resto de consultas.
-- `'from' debe ser anterior a 'to'.`
-- `El rango no puede superar 31 días.`
-- `'top' debe estar entre 1 y 500.`
-- `'search' admite como máximo 200 caracteres.`
+- `'from' must be earlier than 'to'.`
+- `The range cannot exceed 31 days.`
+- `'top' must be between 1 and 500.`
+- `'search' allows at most 200 characters.`
 
 ```bash
 curl -H "X-API-KEY: <key>" "http://proxy.linplatform.com/api/Telemetry/routes?host=tienda.linapps.xyz&from=2026-11-01T00:00:00Z&to=2026-11-15T00:00:00Z"
@@ -138,7 +140,7 @@ el índice `IX_RequestLogs_Host_Timestamp_Route` en `(Host, Timestamp) INCLUDE (
 `IX_RequestLogs_Host_Timestamp` se mantiene. Columna e índice se crean al arrancar con scripts idempotentes si la base ya existía.
 
 **Relleno de filas anteriores.** Al arrancar, un servicio en segundo plano calcula la ruta de las filas con `Path` NULL
-en lotes de 2000 filas, con una pausa de 200 ms entre lotes, y al terminar registra `Relleno de rutas terminado: N filas`.
+en lotes de 2000 filas, con una pausa de 200 ms entre lotes, y al terminar registra `Path backfill completed: N rows`.
 Es de una sola pasada e idempotente: si Caddy se reinicia a mitad, la siguiente arrancada continúa con las que falten.
 Mientras dura, las filas sin ruta no aparecen en `routes`.
 
@@ -174,8 +176,8 @@ Respuesta `200`: lista JSON (camelCase) con `country` y `total`, con **todos** l
 Errores `400` (cuerpo en texto):
 
 - Sin `host` o más de 100 hosts: el mismo mensaje de validación de hosts que el resto de consultas.
-- `'from' debe ser anterior a 'to'.`
-- `El rango no puede superar 31 días.`
+- `'from' must be earlier than 'to'.`
+- `The range cannot exceed 31 days.`
 
 ```bash
 curl -H "X-API-KEY: …" "http://proxy.linplatform.com/api/Telemetry/countries?host=tienda.linapps.xyz&from=2026-11-01T00:00:00Z&to=2026-11-15T00:00:00Z"
@@ -199,8 +201,8 @@ versionada en git. El csproj de la API la copia a la salida y al publish como `g
 ```
 
 Es el valor por defecto; una ruta relativa se resuelve desde la carpeta del ejecutable. Al arrancar, la API abre la base y registra
-`Base GeoIP cargada: <ruta> (<fecha de compilación>)`. Si el archivo falta o está dañado registra la advertencia
-`No se pudo abrir la base GeoIP <ruta>; la geolocalización queda desactivada` y sigue funcionando: la ingesta guarda las tres
+`GeoIP database loaded: <ruta> (<fecha de compilación>)`. Si el archivo falta o está dañado registra la advertencia
+`Could not open the GeoIP database <ruta>; geolocation is disabled` y sigue funcionando: la ingesta guarda las tres
 columnas en `NULL` y `countries` devuelve esas filas como `country: null`.
 
 **Actualización.** El workflow `.github/workflows/GeoLite2-Update.yml` («GeoLite2 - Update database») corre cada sábado
@@ -210,8 +212,8 @@ commitea la carpeta `geoip/` en `main` como `github-actions[bot]`. Necesita los 
 despliegue manual (`publish.ps1`).
 
 **Relleno de filas anteriores.** Al arrancar, un servicio en segundo plano ubica las filas con `Country` NULL, las más recientes
-primero, en lotes de 2000 filas con una pausa de 200 ms entre lotes, y al terminar registra `Relleno de ubicación completado: N filas`.
-Si la base GeoIP no está disponible registra `Relleno de ubicación omitido: base GeoIP no disponible` y no hace nada; cuando la base
+primero, en lotes de 2000 filas con una pausa de 200 ms entre lotes, y al terminar registra `Location backfill completed: N rows`.
+Si la base GeoIP no está disponible registra `Location backfill skipped: GeoIP database not available` y no hace nada; cuando la base
 vuelva, la siguiente arrancada procesa las pendientes. Es de una sola pasada e idempotente: si Caddy se reinicia a mitad, continúa
 con las que falten. Mientras dura, las filas pendientes aparecen como `country: null`.
 

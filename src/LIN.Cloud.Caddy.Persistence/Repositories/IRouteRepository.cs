@@ -1,22 +1,23 @@
-using LIN.Cloud.Caddy.Persistence.Entities;
+using LIN.Cloud.Caddy.Models.Entities;
 
 namespace LIN.Cloud.Caddy.Persistence.Repositories;
 
 public interface IRouteRepository
 {
+    /// <summary>
+    /// Obtiene todas las rutas, incluidas las inactivas.
+    /// </summary>
     Task<IEnumerable<RouteEntity>> GetAllAsync();
 
+    /// <summary>
+    /// Obtiene todas las rutas asociadas al host, incluidas las inactivas.
+    /// </summary>
     Task<IEnumerable<RouteEntity>> GetAllByHostAsync(string host);
 
     /// <summary>
     /// Obtiene una ruta por su identificador. Devuelve null si no existe.
     /// </summary>
     Task<RouteEntity?> GetByIdAsync(string id);
-
-    /// <summary>
-    /// Obtiene la primera ruta asociada al host. Devuelve null si no hay ninguna.
-    /// </summary>
-    Task<RouteEntity?> GetByHostAsync(string host);
 
     /// <summary>
     /// Agrega una ruta al contexto; no se persiste hasta llamar a <see cref="SaveChangesAsync"/>.
@@ -33,5 +34,8 @@ public interface IRouteRepository
     /// </summary>
     Task UpdateStateAsync(string id, bool isActive);
 
+    /// <summary>
+    /// Persiste los cambios pendientes del contexto.
+    /// </summary>
     Task SaveChangesAsync();
 }

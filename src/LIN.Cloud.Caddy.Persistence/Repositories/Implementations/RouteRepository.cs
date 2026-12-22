@@ -1,5 +1,5 @@
+using LIN.Cloud.Caddy.Models.Entities;
 using LIN.Cloud.Caddy.Persistence.Context;
-using LIN.Cloud.Caddy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace LIN.Cloud.Caddy.Persistence.Repositories.Implementations;
@@ -19,11 +19,6 @@ internal class RouteRepository(AppDbContext context) : IRouteRepository
     public async Task<IEnumerable<RouteEntity>> GetAllByHostAsync(string host)
     {
         return await context.Routes.Where(r => r.Host == host).ToListAsync();
-    }
-
-    public async Task<RouteEntity?> GetByHostAsync(string host)
-    {
-        return await context.Routes.FirstOrDefaultAsync(r => r.Host == host);
     }
 
     public async Task AddAsync(RouteEntity route)

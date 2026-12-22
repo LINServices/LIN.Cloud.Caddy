@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
+using LIN.Cloud.Caddy.Models.Dtos.Telemetry;
+using LIN.Cloud.Caddy.Models.Entities;
 using LIN.Cloud.Caddy.Persistence.Context;
-using LIN.Cloud.Caddy.Persistence.Dtos;
-using LIN.Cloud.Caddy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace LIN.Cloud.Caddy.Persistence.Repositories.Implementations;
@@ -28,35 +28,25 @@ internal class RequestLogRepository(AppDbContext context) : IRequestLogRepositor
     public async Task<int> AddNewAsync(IReadOnlyCollection<RequestLogEntity> logs)
     {
         // Descarta duplicados dentro del mismo lote.
-        var unique = logs.GroupBy(l => l.Id).Select(g => g.First()).ToList();
-        if (unique.Count == 0)
+        var uniqueLogs = logs.DistinctBy(l => l.Id).ToList();
+        if (uniqueLogs.Count == 0)
             return 0;
 
-        // Un reintento cubre la carrera con otro lote concurrente que insertó los mismos eventos.
-        for (var attempt = 0; ; attempt++)
+        try
         {
-            try
-            {
-                var existing = await GetExistingIdsAsync(unique.Select(l => l.Id));
-
-                var toInsert = unique.Where(l => !existing.Contains(l.Id)).ToList();
-                if (toInsert.Count == 0)
-                    return 0;
-
-                await context.RequestLogs.AddRangeAsync(toInsert);
-                await context.SaveChangesAsync();
-                return toInsert.Count;
-            }
-            catch (DbUpdateException) when (attempt == 0)
-            {
-                context.ChangeTracker.Clear();
-            }
+            return await InsertMissingAsync(uniqueLogs);
+        }
+        catch (DbUpdateException)
+        {
+            // Un reintento cubre la carrera con otro lote concurrente que insertó los mismos eventos.
+            context.ChangeTracker.Clear();
+            return await InsertMissingAsync(uniqueLogs);
         }
     }
 
     public async Task<List<HostTelemetrySummary>> GetSummaryAsync(DateTime from, DateTime to)
     {
-        return await context.Database.SqlQuery<HostTelemetrySummary>(Sql(
+        return await context.Database.SqlQuery<HostTelemetrySummary>(FormattableStringFactory.Create(
             $$"""
             SELECT Host, {{Counts}}, ISNULL(SUM(Size), 0) AS TotalBytes
             FROM RequestLogs
@@ -69,7 +59,7 @@ internal class RequestLogRepository(AppDbContext context) : IRequestLogRepositor
     public async Task<HostTelemetrySummary> GetGroupSummaryAsync(IReadOnlyCollection<string> hosts, DateTime from, DateTime to)
     {
         // Sin GROUP BY: siempre devuelve una fila (Total = 0 si no hay solicitudes).
-        var summaries = await context.Database.SqlQuery<HostTelemetrySummary>(Sql(
+        var summaries = await context.Database.SqlQuery<HostTelemetrySummary>(FormattableStringFactory.Create(
             $$"""
             SELECT CAST(N'' AS nvarchar(255)) AS Host, {{Counts}}, ISNULL(SUM(Size), 0) AS TotalBytes
             FROM RequestLogs
@@ -82,7 +72,7 @@ internal class RequestLogRepository(AppDbContext context) : IRequestLogRepositor
 
     public async Task<List<TelemetryBucket>> GetTimelineAsync(IReadOnlyCollection<string> hosts, DateTime from, DateTime to, int bucketMinutes)
     {
-        return await context.Database.SqlQuery<TelemetryBucket>(Sql(
+        return await context.Database.SqlQuery<TelemetryBucket>(FormattableStringFactory.Create(
             $$"""
             SELECT b.Start, {{Counts}}
             FROM RequestLogs r
@@ -96,7 +86,7 @@ internal class RequestLogRepository(AppDbContext context) : IRequestLogRepositor
 
     public async Task<List<StatusCount>> GetStatusCountsAsync(IReadOnlyCollection<string> hosts, DateTime from, DateTime to)
     {
-        return await context.Database.SqlQuery<StatusCount>(Sql(
+        return await context.Database.SqlQuery<StatusCount>(FormattableStringFactory.Create(
             $$"""
             SELECT Status, COUNT_BIG(*) AS Total, AVG(DurationMs) AS AvgDurationMs
             FROM RequestLogs
@@ -109,10 +99,10 @@ internal class RequestLogRepository(AppDbContext context) : IRequestLogRepositor
 
     public async Task<List<RouteTelemetry>> GetRoutesAsync(IReadOnlyCollection<string> hosts, DateTime from, DateTime to, string? search, int top)
     {
-        object[] args = search is null ? [from, to, top] : [from, to, top, "%" + Escape(search) + "%"];
+        object[] args = search is null ? [from, to, top] : [from, to, top, $"%{Escape(search)}%"];
         var searchFilter = search is null ? string.Empty : "AND Path LIKE {3} ESCAPE N'\\'";
 
-        return await context.Database.SqlQuery<RouteTelemetry>(Sql(
+        return await context.Database.SqlQuery<RouteTelemetry>(FormattableStringFactory.Create(
             $$"""
             SELECT TOP ({2}) Method, Path,
                 COUNT_BIG(*) AS Total,
@@ -153,7 +143,7 @@ internal class RequestLogRepository(AppDbContext context) : IRequestLogRepositor
     public async Task<List<CountryTelemetry>> GetCountriesAsync(IReadOnlyCollection<string> hosts, DateTime from, DateTime to)
     {
         // Incluye los grupos "ZZ" (sin ubicación) y NULL (pendientes); Edge decide cómo mostrarlos.
-        return await context.Database.SqlQuery<CountryTelemetry>(Sql(
+        return await context.Database.SqlQuery<CountryTelemetry>(FormattableStringFactory.Create(
             $$"""
             SELECT Country, COUNT_BIG(*) AS Total
             FROM RequestLogs
@@ -172,23 +162,15 @@ internal class RequestLogRepository(AppDbContext context) : IRequestLogRepositor
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<int> SetGeoAsync(IReadOnlyCollection<RequestLogGeo> items, CancellationToken cancellationToken = default)
+    public async Task<int> SetGeoAsync(IReadOnlyCollection<RequestLogGeo> locations, CancellationToken cancellationToken = default)
     {
+        var batches = locations
+            .GroupBy(l => new GeoLocation(l.Country, l.Region, l.City), l => l.Id)
+            .SelectMany(g => g.Chunk(LookupChunkSize), (g, i) => (Location: g.Key, Ids: i));
+
         var updated = 0;
-        foreach (var group in items.GroupBy(i => (i.Country, i.Region, i.City)))
-        {
-            var (country, region, city) = group.Key;
-            foreach (var chunk in group.Select(i => i.Id).Chunk(LookupChunkSize))
-            {
-                // Solo filas aún sin procesar: no pisa lo que la ingesta concurrente ya resolvió.
-                updated += await context.RequestLogs
-                    .Where(l => chunk.Contains(l.Id) && l.Country == null)
-                    .ExecuteUpdateAsync(s => s
-                        .SetProperty(l => l.Country, country)
-                        .SetProperty(l => l.Region, region)
-                        .SetProperty(l => l.City, city), cancellationToken);
-            }
-        }
+        foreach (var (location, ids) in batches)
+            updated += await SetLocationAsync(location, ids, cancellationToken);
 
         return updated;
     }
@@ -196,36 +178,65 @@ internal class RequestLogRepository(AppDbContext context) : IRequestLogRepositor
     public async Task<int> DeleteOlderThanAsync(DateTime before, CancellationToken cancellationToken = default)
     {
         var total = 0;
-        while (true)
-        {
-            var deleted = await context.Database.ExecuteSqlAsync($"DELETE TOP ({DeleteBatchSize}) FROM RequestLogs WHERE Timestamp < {before}", cancellationToken);
+        int deleted;
 
+        do
+        {
+            deleted = await context.Database.ExecuteSqlAsync($"DELETE TOP ({DeleteBatchSize}) FROM RequestLogs WHERE Timestamp < {before}", cancellationToken);
             total += deleted;
-            if (deleted < DeleteBatchSize)
-                return total;
         }
+        while (deleted >= DeleteBatchSize);
+
+        return total;
+    }
+
+    private async Task<int> InsertMissingAsync(List<RequestLogEntity> logs)
+    {
+        var existingIds = await GetExistingIdsAsync(logs.Select(l => l.Id));
+
+        var missingLogs = logs.Where(l => !existingIds.Contains(l.Id)).ToList();
+        if (missingLogs.Count == 0)
+            return 0;
+
+        await context.RequestLogs.AddRangeAsync(missingLogs);
+        await context.SaveChangesAsync();
+        return missingLogs.Count;
+    }
+
+    // Solo filas aún sin procesar: no pisa lo que la ingesta concurrente ya resolvió.
+    private async Task<int> SetLocationAsync(GeoLocation location, string[] ids, CancellationToken cancellationToken)
+    {
+        var (country, region, city) = location;
+
+        return await context.RequestLogs
+            .Where(l => ids.Contains(l.Id) && l.Country == null)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(l => l.Country, country)
+                .SetProperty(l => l.Region, region)
+                .SetProperty(l => l.City, city), cancellationToken);
     }
 
     private async Task<HashSet<string>> GetExistingIdsAsync(IEnumerable<string> ids)
     {
-        var existing = new HashSet<string>();
+        HashSet<string> existingIds = [];
         foreach (var chunk in ids.Chunk(LookupChunkSize))
         {
-            var found = await context.RequestLogs
+            var chunkIds = await context.RequestLogs
                 .Where(l => chunk.Contains(l.Id))
                 .Select(l => l.Id)
                 .ToListAsync();
-            existing.UnionWith(found);
+
+            existingIds.UnionWith(chunkIds);
         }
 
-        return existing;
+        return existingIds;
     }
 
     // Genera "{first}, {first+1}, ..." para un IN parametrizado (cada host viaja como parámetro, nunca como texto SQL).
     private static string HostParams(IReadOnlyCollection<string> hosts, int first)
     {
         if (hosts.Count == 0)
-            throw new ArgumentException("Se requiere al menos un host.", nameof(hosts));
+            throw new ArgumentException("At least one host is required.", nameof(hosts));
 
         return string.Join(", ", Enumerable.Range(first, hosts.Count).Select(i => $"{{{i}}}"));
     }
@@ -238,10 +249,5 @@ internal class RequestLogRepository(AppDbContext context) : IRequestLogRepositor
             .Replace("%", @"\%")
             .Replace("_", @"\_")
             .Replace("[", @"\[");
-    }
-
-    private static FormattableString Sql(string format, object[] args)
-    {
-        return FormattableStringFactory.Create(format, args);
     }
 }

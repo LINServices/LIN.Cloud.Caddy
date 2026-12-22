@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
@@ -15,4 +15,9 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="11.0.0" />
   </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LIN.Cloud.Caddy.Models\LIN.Cloud.Caddy.Models.csproj" />
+  </ItemGroup>
+
 </Project>

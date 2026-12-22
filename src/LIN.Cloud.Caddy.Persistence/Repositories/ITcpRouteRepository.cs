@@ -1,9 +1,12 @@
-using LIN.Cloud.Caddy.Persistence.Entities;
+using LIN.Cloud.Caddy.Models.Entities;
 
 namespace LIN.Cloud.Caddy.Persistence.Repositories;
 
 public interface ITcpRouteRepository
 {
+    /// <summary>
+    /// Obtiene todos los servicios TCP, incluidos los inactivos.
+    /// </summary>
     Task<IEnumerable<TcpRouteEntity>> GetAllAsync();
 
     /// <summary>
@@ -31,5 +34,8 @@ public interface ITcpRouteRepository
     /// </summary>
     Task UpdateStateAsync(string id, bool isActive);
 
+    /// <summary>
+    /// Persiste los cambios pendientes del contexto.
+    /// </summary>
     Task SaveChangesAsync();
 }

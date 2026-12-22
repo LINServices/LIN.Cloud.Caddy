@@ -1,9 +1,12 @@
-using LIN.Cloud.Caddy.Persistence.Entities;
+using LIN.Cloud.Caddy.Models.Entities;
 
 namespace LIN.Cloud.Caddy.Persistence.Repositories;
 
 public interface IApiKeyRepository
 {
+    /// <summary>
+    /// Obtiene todas las API keys, incluidas las inactivas.
+    /// </summary>
     Task<IEnumerable<ApiKeyEntity>> GetAllAsync();
 
     /// <summary>
@@ -21,5 +24,8 @@ public interface IApiKeyRepository
     /// </summary>
     Task<bool> AnyAsync();
 
+    /// <summary>
+    /// Persiste los cambios pendientes del contexto.
+    /// </summary>
     Task SaveChangesAsync();
 }

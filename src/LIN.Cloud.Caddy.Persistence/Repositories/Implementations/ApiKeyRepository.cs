@@ -1,5 +1,5 @@
+using LIN.Cloud.Caddy.Models.Entities;
 using LIN.Cloud.Caddy.Persistence.Context;
-using LIN.Cloud.Caddy.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace LIN.Cloud.Caddy.Persistence.Repositories.Implementations;
